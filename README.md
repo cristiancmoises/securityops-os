@@ -16,10 +16,7 @@
 
 ## Overview
 
-Security Ops OS is a complete operating system defined by a pinned GNU Guix
-configuration and shipped as a hybrid BIOS/UEFI live ISO for x86_64 PCs. Boot it
-from a USB stick, use it live, or install it to disk — on its own or alongside
-Windows — with the guided installer.
+Security Ops OS is a GNU/Linux distribution defined by a pinned GNU Guix configuration and shipped as a hybrid BIOS/UEFI live ISO for x86_64.
 
 - **Declarative and pinned** — the whole system is `channels.guix`, `config.scm`,
   `securityops/settings.json` and the `securityops/` modules. The sanitized
@@ -41,43 +38,16 @@ Windows — with the guided installer.
 > [What this is not](SECURITY.md#what-this-is-not-honest-limitations) before
 > relying on it for a serious threat model.
 
-## Download
+## Download and live test
 
-Release images, SHA-256 checksums, the direct link and the magnet link are
-published in **[GET_THE_ISO.md](GET_THE_ISO.md)** and on
-**[securityops.co](https://securityops.co)**. Always verify the checksum before
-booting or installing.
+**v1.14.1 r14 is an experimental preview, tested only in QEMU live mode.**
+Complete installation, Windows dual boot and physical hardware are not validated.
+Do not run the installer or attach physical disks to the VM.
 
-## Quick start
-
-1. **Write the ISO to a USB stick**
-
-   ```sh
-   lsblk -o NAME,SIZE,MODEL,TRAN    # identify the USB device, e.g. /dev/sdX
-   sudo dd if=securityops-live.iso of=/dev/sdX bs=4M status=progress oflag=sync conv=fsync
-   ```
-
-   Ventoy also works (choose *Boot in normal mode*). On Windows, follow
-   [Install from Windows](docs/INSTALL-FROM-WINDOWS.md).
-
-2. **Boot and log in**
-
-   Select **Security Ops (auto-detect GPU)** in GRUB; the other entries cover
-   specific GPUs and safe graphics. The live user is `securityops`. A new
-   password is generated on every boot and shown only on the local console:
-   press `Ctrl+Alt+F1` to read it and `Ctrl+Alt+F7` to return. Press `F3` at the
-   login screen to choose a desktop.
-
-3. **Install to disk (optional)**
-
-   ```sh
-   security-ops-install
-   ```
-
-   The guided installer adds Security Ops OS next to Windows or uses a whole
-   disk, with ext4, Btrfs or XFS and optional LUKS2 encryption. Nothing is
-   written until you type `INSTALL` or `ERASE`. See
-   [Installing to disk](docs/INSTALL.md).
+Get the direct download, torrent, magnet and SHA-256 for the published image
+(`v1.14.1-live-preview1`) from [GET_THE_ISO.md](GET_THE_ISO.md) or
+[guix.securityops.co](https://guix.securityops.co/#download). Check the SHA-256
+before booting and use the ISO as a virtual CD-ROM in QEMU.
 
 ## What's included
 
@@ -96,8 +66,8 @@ The complete inventory, with versions, is in [docs/PACKAGES.md](docs/PACKAGES.md
 
 | Guide | Contents |
 |---|---|
-| [Installing to disk](docs/INSTALL.md) | Boot menu, live session, guided installer, reconfiguration |
-| [Install from Windows](docs/INSTALL-FROM-WINDOWS.md) | USB creation, readiness check, dual boot |
+| [Installing to disk](docs/INSTALL.md) | Reference only; not validated for this preview |
+| [Install from Windows](docs/INSTALL-FROM-WINDOWS.md) | Reference only; not validated for this preview |
 | [Desktops](docs/DESKTOPS.md) | Sway, XMonad + XLibre and KDE Plasma sessions |
 | [Packages](docs/PACKAGES.md) | Complete package inventory |
 | [Tools](docs/TOOLS.md) | `securityopsctl`, GUIX-INSTALL, guixvis and native tools |

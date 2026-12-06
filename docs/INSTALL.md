@@ -1,5 +1,13 @@
 # Installing Security Ops OS
 
+> **Experimental v1.14.1 r14 preview:** do not follow this procedure with
+> the current image. Only QEMU live mode was tested. Complete installation,
+> Windows dual boot and physical hardware are not validated. Do not resize
+> partitions or write to existing disks. See the [live preview](../GET_THE_ISO.md).
+
+## Reference for a validated release
+
+
 This guide covers writing the live ISO to a USB stick, booting it, and
 installing the system to disk with the guided installer. Windows users should
 start with [Install from Windows](INSTALL-FROM-WINDOWS.md).

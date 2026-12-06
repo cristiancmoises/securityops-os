@@ -16,10 +16,7 @@
 
 ## Visão geral
 
-Security Ops OS é um sistema operacional completo, definido por uma configuração
-GNU Guix fixada e distribuído como ISO live híbrida BIOS/UEFI para PCs x86_64.
-Inicie a partir de um pendrive, use em modo live ou instale em disco — sozinho
-ou ao lado do Windows — com o instalador guiado.
+Security Ops OS é uma distribuição GNU/Linux definida por uma configuração GNU Guix fixada por revisão, com ISO live híbrida BIOS/UEFI para x86_64.
 
 - **Declarativo e fixado** — o sistema inteiro é `channels.guix`, `config.scm`,
   `securityops/settings.json` e os módulos `securityops/`. A fonte de build
@@ -41,43 +38,16 @@ ou ao lado do Windows — com o instalador guiado.
 > [o que ele não é](SECURITY.md#what-this-is-not-honest-limitations) antes de
 > confiar nele para um modelo de ameaça sério.
 
-## Download
+## Download e teste live
 
-Imagens, checksums SHA-256, o link direto e o link magnet são publicados em
-**[GET_THE_ISO.md](GET_THE_ISO.md)** e em
-**[securityops.co](https://securityops.co)**. Sempre confira o checksum antes de
-iniciar ou instalar.
+**A v1.14.1 r14 é uma prévia experimental, testada apenas em modo live no QEMU.**
+A instalação completa, o dual boot com Windows e o hardware físico ainda não
+foram validados. Não execute o instalador nem conecte discos físicos à VM.
 
-## Início rápido
-
-1. **Grave a ISO em um pendrive**
-
-   ```sh
-   lsblk -o NAME,SIZE,MODEL,TRAN    # identifique o pendrive, ex.: /dev/sdX
-   sudo dd if=securityops-live.iso of=/dev/sdX bs=4M status=progress oflag=sync conv=fsync
-   ```
-
-   O Ventoy também funciona (escolha *Boot in normal mode*). No Windows, siga
-   [Instalar a partir do Windows](docs/INSTALL-FROM-WINDOWS.pt-BR.md).
-
-2. **Inicie e entre no sistema**
-
-   Selecione **Security Ops (auto-detect GPU)** no GRUB; as demais entradas
-   cobrem GPUs específicas e modo gráfico seguro. O usuário live é
-   `securityops`. A cada inicialização uma nova senha é gerada e exibida apenas
-   no console local: pressione `Ctrl+Alt+F1` para lê-la e `Ctrl+Alt+F7` para
-   voltar. Na tela de login, pressione `F3` para escolher o desktop.
-
-3. **Instale em disco (opcional)**
-
-   ```sh
-   security-ops-install
-   ```
-
-   O instalador guiado adiciona o Security Ops OS ao lado do Windows ou usa um
-   disco inteiro, com ext4, Btrfs ou XFS e criptografia LUKS2 opcional. Nada é
-   gravado até você digitar `INSTALL` ou `ERASE`. Consulte
-   [Instalação em disco](docs/INSTALL.md) (em inglês).
+Confira o download direto, torrent, magnet e SHA-256 da imagem publicada
+(`v1.14.1-live-preview1`) em [GET_THE_ISO.md](GET_THE_ISO.md) ou
+[guix.securityops.co](https://guix.securityops.co/#download). Verifique o SHA-256
+antes de iniciar e use a ISO como CD-ROM virtual no QEMU.
 
 ## O que está incluído
 
@@ -96,8 +66,8 @@ O inventário completo, com versões, está em [docs/PACKAGES.md](docs/PACKAGES.
 
 | Guia | Conteúdo |
 |---|---|
-| [Instalação em disco](docs/INSTALL.md) *(inglês)* | Menu de boot, sessão live, instalador guiado, reconfiguração |
-| [Instalar a partir do Windows](docs/INSTALL-FROM-WINDOWS.pt-BR.md) | Criação do pendrive, verificação prévia, dual boot |
+| [Instalação em disco](docs/INSTALL.md) *(inglês)* | Referência; procedimento não validado para esta prévia |
+| [Instalar a partir do Windows](docs/INSTALL-FROM-WINDOWS.pt-BR.md) | Referência; procedimento não validado para esta prévia |
 | [Desktops](docs/DESKTOPS.pt-BR.md) | Sessões Sway, XMonad + XLibre e KDE Plasma |
 | [Pacotes](docs/PACKAGES.md) *(inglês)* | Inventário completo de pacotes |
 | [Ferramentas](docs/TOOLS.md) *(inglês)* | `securityopsctl`, GUIX-INSTALL, guixvis e ferramentas nativas |

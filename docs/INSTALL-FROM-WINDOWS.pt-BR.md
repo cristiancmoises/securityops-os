@@ -1,5 +1,13 @@
 # Instalar o Security Ops OS a partir de um PC com Windows
 
+> **Prévia experimental v1.14.1 r14:** não siga este procedimento com a
+> imagem atual. Somente o modo live no QEMU foi testado. A instalação completa,
+> o dual boot e o hardware físico ainda não foram validados. Não redimensione
+> partições nem grave em discos existentes. Veja [como testar a prévia](../GET_THE_ISO.md).
+
+## Referência para uma versão validada
+
+
 *English: [INSTALL-FROM-WINDOWS.md](INSTALL-FROM-WINDOWS.md)*
 
 Este guia é para quem usa Windows hoje. Você pode **manter o Windows** e
