@@ -50,7 +50,7 @@ HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 LOCK_HELD_ENV = "SECURITYOPS_ISO_LOCK_HELD"
 LOCK_FD_ENV = "SECURITYOPS_ISO_LOCK_FD"
 SUBSTITUTE_URLS = (
-    "https://substitutes.securityops.com.br https://substitutes.securityops.co "
+    "https://substitutes.securityops.com.br "
     "https://ci.guix.gnu.org"
 )
 PRIVATE_CACHE_Q = "E1F0E3D0C9E78A62E21DA64CA81E0EA35215AA139449FE336DDDBAD47E35C48B"

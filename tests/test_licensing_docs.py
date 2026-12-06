@@ -33,6 +33,7 @@ class LicensingDocumentationTests(unittest.TestCase):
 
     def test_esquema_keeps_canonical_gpl_later_scope(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        tools = (ROOT / "docs/TOOLS.md").read_text(encoding="utf-8")
         english = (ROOT / "docs/LICENSING.md").read_text(encoding="utf-8")
         portuguese = (ROOT / "docs/LICENSING.pt-BR.md").read_text(encoding="utf-8")
         notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
@@ -45,7 +46,10 @@ class LicensingDocumentationTests(unittest.TestCase):
             "| Esquema | GPL-3.0-or-later | Nenhuma declarada pela fonte canônica",
             portuguese,
         )
-        self.assertIn("Esquema remains\nGPL-3.0-or-later", readme)
+        self.assertIn("Esquema remains\nGPL-3.0-or-later", tools)
+        self.assertIn("| **Esquema** |", tools)
+        self.assertNotIn("Esquema | AGPL", tools)
+        self.assertNotIn("Esquema | AGPL", readme)
         self.assertIn(
             "canonical Esquema source observed in Phase 30 is\nGPL-3.0-or-later",
             notice,
@@ -55,10 +59,17 @@ class LicensingDocumentationTests(unittest.TestCase):
 
     def test_readme_banner_scopes_dual_license_to_first_party_code(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("first-party OS code: AGPL-3.0-or-later", readme)
+        portuguese = (ROOT / "README.pt-BR.md").read_text(encoding="utf-8")
+        self.assertIn("**First-party OS code:** AGPL-3.0-or-later", readme)
         self.assertIn(
             "Every dependency and packaged program retains its own license", readme
         )
+        self.assertIn("**Código próprio do sistema:** AGPL-3.0-or-later", portuguese)
+        self.assertIn("mantém a própria licença", " ".join(portuguese.split()))
+        # The Guix-derived helpers never gain the commercial option.
+        for text in (readme, portuguese):
+            self.assertIn("`securityops/bootloader.scm`", text)
+            self.assertIn("GPL-3.0-or-later", text)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,9 @@
   #:use-module (guix gexp)
   #:export (%securityops-live-credential-file
             securityops-live-credential-program
-            securityops-live-credential-service))
+            securityops-live-credential-service
+            securityops-live-credential-guard-program
+            securityops-live-credential-guard-service))
 
 ;; This root-only recovery copy lives on the volatile /run tmpfs.  It is never
 ;; a file-like object and therefore can never be copied to /gnu/store by the
@@ -16,6 +18,11 @@
 ;; path; ordinary users and applications cannot read this file.
 (define %securityops-live-credential-file
   "/run/securityops/live-console-credential")
+
+;; First line of the VT1 credential message.  The guard looks for it in the VT1
+;; screen contents to decide whether the credential is still displayed.
+(define %securityops-live-credential-banner
+  "Security Ops OS live-console credential")
 
 (define* (securityops-live-credential-program #:optional
                                                (user "securityops"))
@@ -81,7 +88,9 @@ the physical VT1 trusted path.  A root-only volatile copy supports recovery."
              (error "trusted local VT1 is unavailable"))
            (call-with-output-file terminal
              (lambda (port)
-               (display "\nSecurity Ops OS live-console credential\n" port)
+               (display "\n" port)
+               (display #$%securityops-live-credential-banner port)
+               (display "\n" port)
                (display "  user: securityops\n  one-boot password: " port)
                (display password port)
                (display "\nReturn to the login screen with Ctrl+Alt+F7.\n\n"
@@ -134,3 +143,66 @@ the physical VT1 trusted path.  A root-only volatile copy supports recovery."
                 (let ((status (system* #$provisioner)))
                   (and (zero? status) #t))))
      (stop #~(lambda _ #t)))))
+
+(define* (securityops-live-credential-guard-program #:optional
+                                                     (user "securityops"))
+  "Return a root-only program that keeps the one-boot credential for USER
+visible on VT1.  When a GPU driver takes over the boot framebuffer after
+provisioning, the kernel re-initialises the consoles and VT1 comes back blank,
+leaving no way to read the password.  Poll the VT1 screen contents and redraw
+the credential from the root-only volatile copy whenever it is missing."
+  (program-file
+   "guard-securityops-live-credential"
+   #~(begin
+       (use-modules (ice-9 textual-ports))
+
+       (define credential-file #$%securityops-live-credential-file)
+       (define banner #$%securityops-live-credential-banner)
+       (define escape (string #\esc))
+
+       (define (vt1-shows-banner?)
+         ;; /dev/vcs1 holds the characters currently on VT1.  If it cannot be
+         ;; read, assume the banner is shown rather than clearing and
+         ;; redrawing VT1 on every cycle.
+         (let ((screen (false-if-exception
+                        (call-with-input-file "/dev/vcs1" get-string-all
+                          #:encoding "ISO-8859-1"))))
+           (or (not (string? screen))
+               (string-contains screen banner))))
+
+       (define (redraw password)
+         ;; Same trusted path as the provisioner: VT1 only, never the system
+         ;; console.  O_NOCTTY keeps VT1 from becoming this daemon's
+         ;; controlling terminal.
+         (let ((port (open "/dev/tty1" (logior O_WRONLY O_NOCTTY))))
+           (display (string-append escape "[H" escape "[2J\n") port)
+           (display banner port)
+           (display "\n  user: " port)
+           (display #$user port)
+           (display "\n  one-boot password: " port)
+           (display password port)
+           (display "\nReturn to the login screen with Ctrl+Alt+F7.\n\n" port)
+           (force-output port)
+           (close-port port)))
+
+       (let loop ()
+         (unless (vt1-shows-banner?)
+           (let ((password (false-if-exception
+                            (call-with-input-file credential-file get-line))))
+             (when (string? password)
+               (redraw password))))
+         (sleep 2)
+         (loop)))))
+
+(define* (securityops-live-credential-guard-service #:optional
+                                                     (user "securityops"))
+  "Keep the one-boot credential readable on VT1 for the whole live session.
+The greeter depends only on the one-shot provisioner, never on this guard."
+  (shepherd-service
+   (provision '(securityops-live-credential-guard))
+   (requirement '(securityops-live-credential))
+   (documentation
+    "Redraw the one-boot live credential on VT1 after console takeovers.")
+   (start #~(make-forkexec-constructor
+             (list #$(securityops-live-credential-guard-program user))))
+   (stop #~(make-kill-destructor))))

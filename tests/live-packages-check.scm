@@ -1,10 +1,17 @@
 ;; CodeMark v1 project=4c63e0fe-589c-4944-8449-97e211a38b72 file=1946873a32db525995521f122a820cf2 owner="Cristian Cezar Mois\u00e9s"
 ;; Evaluate actual OS package objects; never realize an image or launch apps.
 (use-modules (gnu system) (gnu packages) (gnu packages xfce)
+             ((gnu packages base) #:select (tzdata))
              (guix packages) (guix describe) (srfi srfi-1)
              (securityops packages guix-center) (securityops packages installer2)
-             (guix base32) (guix download) (gnu packages rust)
+             (guix base32) (guix download) (guix git-download)
+             (guix base16) (gcrypt hash) (rnrs bytevectors) (gnu packages rust)
+             (gnu packages python)
              ((securityops packages tor) #:prefix sop-tor:)
+             ((securityops packages chromium) #:prefix sop-chromium:)
+             ((securityops packages librewolf) #:prefix sop-lw:)
+             ((securityops packages video) #:prefix sop-video:)
+             ((securityops packages shells) #:prefix sop-shells:)
              ((nongnu packages game-client) #:prefix nong:)
              ((securityops packages games) #:prefix games:))
 (define root (cadr (command-line)))
@@ -14,29 +21,74 @@
   (error "reviewed gaming package version changed"))
 (unless (string=? (package-version sop-tor:torbrowser) "16.0.1")
   (error "reviewed SecurityOps Tor Browser version changed"))
-(define (check-guixvis-origin source filename hash)
-  (unless (and (origin? source)
-               (eq? (origin-method source) url-fetch)
-               (string=? (origin-uri source)
-                         (string-append
-                          "https://git.securityops.com.br/cristiancmoises/securityops-channel/raw/commit/017b9e3aa09bbafca341dfba7c91ca96211e8020/securityops/packages/sources/"
-                          filename))
-               (equal? (content-hash-value (origin-hash source))
-                       (nix-base32-string->bytevector hash)))
-    (error "guixvis origin is not the reviewed immutable archive" filename)))
+(define (check-zupt-packages cli gui)
+  (unless (and (string=? (package-version cli) "5.2.10")
+               (string=? (package-version gui) "5.2.10"))
+    (error "reviewed Zupt CLI/GUI version changed"))
+  (unless (and (eq? (lookup-package-input gui "zupt") cli)
+               (eq? (package-source gui) (package-source cli)))
+    (error "Zupt GUI does not use the reviewed CLI release"))
+  (let ((source (package-source cli)))
+    (unless (and (origin? source)
+                 (eq? (origin-method source) url-fetch)
+                 (string=? (origin-uri source)
+                           "https://github.com/cristiancmoises/zupt/archive/0165fbd78faf78046d49e004622820ef79061f17.tar.gz")
+                 (equal? (content-hash-value (origin-hash source))
+                         (nix-base32-string->bytevector
+                          "0y71jd4axxb7pl20sf20m5asqkq3d05iih7nl2ik7z024iyrp31z")))
+      (error "Zupt source is not the reviewed signed release"))))
 (define (check-guixvis-package guixvis)
-  (check-guixvis-origin
-   (package-source guixvis) "guixvis-0.8.0-src.tar"
-   "0ladbkqzy8i4c8r6nnb4c2hfsry545phb3bpr6nljl9497valjzn")
-  (check-guixvis-origin
-   (cadr (assoc "vendor" (package-native-inputs guixvis)))
-   "guixvis-0.1.0-vendor.tar.gz"
-   "10z198li476x3zs829k85ngyq3rllikqnzbd3ldzg5x8qvnc1cky")
+  (let* ((source (package-source guixvis))
+         (repo (origin-uri source)))
+    (unless (and (eq? (origin-method source) git-fetch)
+                 (string=? (git-reference-url repo)
+                           "https://codeberg.org/berkeley/guixvis")
+                 (string=? (git-reference-commit repo)
+                           "43bb9a7a9d0dcd5c400227ef734077c8e0587004")
+                 (equal? (content-hash-value (origin-hash source))
+                         (nix-base32-string->bytevector
+                          "1ib2cfcgqzhlxix2zbmzgkznxsxk4q5dj2jnlh9mn10pvmnbg5l9")))
+      (error "GuixVis source differs from the reviewed upstream tree")))
+  ;; Fingerprint the sorted registry package IDs and checksums in Cargo.lock.
+  (let* ((entries
+          (filter-map
+           (lambda (input)
+             (and (string-prefix? "crate-" (car input))
+                  (let ((id (substring (car input) 6))
+                        (source (cadr input)))
+                    (unless (and (origin? source)
+                                 (eq? (origin-method source) url-fetch)
+                                 (string=? (origin-file-name source)
+                                           (string-append id ".crate")))
+                      (error "Invalid GuixVis crate origin" id))
+                    (string-append id " " (bytevector->base16-string
+                                           (content-hash-value (origin-hash source)))
+                                   "\n"))))
+           (package-native-inputs guixvis)))
+         (digest (sha256 (string->utf8 (apply string-append (sort entries string<?))))))
+    (unless (and (= (length entries) 234)
+                 (string=? (bytevector->base16-string digest)
+                           "4182f774fc8a17f36e161f6e733c940706aa337e35c2639067c03bdf67b6e187"))
+      (error "GuixVis crate inputs differ from the upstream Cargo.lock")))
   (unless (and (eq? (cadr (assoc "rust" (package-native-inputs guixvis))) rust)
                (equal? (cdr (assoc "rust:cargo" (package-native-inputs guixvis)))
                        (list rust "cargo"))
                (string=? (package-version rust) "1.98.1"))
     (error "guixvis compiler is not the reviewed pinned Rust/Cargo")))
+(define (check-guix-install-package installer)
+  (let ((source (package-source installer))
+        (tk (assoc "python-tk" (package-inputs installer))))
+    (unless (and (string=? (package-version installer) "0.5.4")
+                 (origin? source)
+                 (eq? (origin-method source) url-fetch)
+                 (string=? (origin-uri source)
+                           "https://github.com/cristiancmoises/guix-install/archive/d1eb7f7bbf0dd1be2ec9cc69d490b697715ff677.tar.gz")
+                 (equal? (content-hash-value (origin-hash source))
+                         (nix-base32-string->bytevector
+                          "1rxdjy31f5y8z7d6h0chjq3gbpbyrag73jlfg7mi22impbx0mmab"))
+                 tk (eq? (cadr tk) python)
+                 (equal? (cddr tk) '("tk")))
+      (error "Guix Install source or native Tk runtime is not the reviewed package"))))
 (parameterize ((%package-module-path
                 (cons (cons root "securityops/packages")
                       (append %default-package-module-path (package-path-entries)))))
@@ -45,8 +97,26 @@
          ;; Import the oracle's provider only AFTER real configuration loading,
          ;; so a prior import cannot hide missing package discovery.
          (guixvis (module-ref (resolve-interface '(securityops packages guixvis))
-                              'guixvis)))
+                              'guixvis))
+         (player (module-ref (resolve-interface '(securityops packages mpv))
+                             'mpv))
+         (zupt (module-ref (resolve-interface '(securityops packages zupt))
+                           'zupt))
+         (zupt-gui (module-ref (resolve-interface '(securityops packages zupt))
+                               'zupt-gui))
+         (guix-install
+          (module-ref (resolve-interface '(securityops packages guix-install))
+                      'guix-install)))
     (check-guixvis-package guixvis)
+    (check-zupt-packages zupt zupt-gui)
+    (check-guix-install-package guix-install)
+    (unless (string=? (package-version sop-chromium:ungoogled-chromium-bin)
+                      "156.0.8078.79-1")
+      (error "reviewed Chromium binary version changed"))
+    (when (any (lambda (item)
+                 (string=? (package-name (if (pair? item) (car item) item))
+                           "ungoogled-chromium")) packages)
+      (error "older Chromium provider remains in the selected profile"))
     (for-each
      (lambda (expected)
        (let ((matches
@@ -61,6 +131,12 @@
            (error "reviewed package missing, shadowed or duplicated"
                   (package-name expected)))
          (format #t "SELECTED ~a ~a~%" (package-name expected) (package-version expected))))
-     (list thunar securityops-guix-center security-ops-installer2
-           nong:heroic games:steam sop-tor:torbrowser guixvis))
+     (append (if (string=? configuration (string-append root "/config.scm"))
+                 (list tzdata)
+                 '())
+             (list thunar securityops-guix-center security-ops-installer2
+                   nong:heroic games:steam sop-tor:torbrowser guixvis
+                   sop-chromium:ungoogled-chromium-bin
+                   sop-lw:librewolf sop-video:ffmpeg sop-video:vlc sop-shells:fish
+                   player zupt zupt-gui guix-install)))
     (display "PACKAGE_SELECTION_OK\n")))

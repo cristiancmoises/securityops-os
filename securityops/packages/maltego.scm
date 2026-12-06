@@ -78,10 +78,11 @@ Maltego Technologies GmbH owns the Maltego product and brand.
                 (substitute* (string-append app-dir "/bin/maltego")
                   (("/usr/bin/awk") awk))
                 (mkdir-p bin)
+                ;; Keep first-run keyring dialogs visible under tiling desktops.
                 (call-with-output-file launcher
                   (lambda (port)
                     (format port
-                            "#!~a~%export JAVA_HOME=~a~%export PATH=~a:~a:~a:$PATH~%conf=\"$HOME/.maltego/v4.14.0/etc/maltego.conf\"~%if [ ! -f \"$conf\" ]; then~%  mkdir -p \"$(dirname \"$conf\")\"~%  printf 'jdkhome=\"%s\"\\n' \"$JAVA_HOME\" > \"$conf\"~%fi~%exec ~a/bin/maltego \"$@\"~%"
+                            "#!~a~%export JAVA_HOME=~a~%export PATH=~a:~a:~a:$PATH~%conf=\"$HOME/.maltego/v4.14.0/etc/maltego.conf\"~%if [ ! -f \"$conf\" ]; then~%  mkdir -p \"$(dirname \"$conf\")\"~%  printf 'jdkhome=\"%s\"\\n' \"$JAVA_HOME\" > \"$conf\"~%fi~%exec ~a/bin/maltego --nosplash \"$@\"~%"
                             bash java-home java-bin (dirname bash)
                             (dirname awk) app-dir)))
                 (chmod launcher #o755))))

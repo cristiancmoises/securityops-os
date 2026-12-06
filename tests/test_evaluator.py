@@ -37,6 +37,15 @@ class EvaluatorTests(unittest.TestCase):
         return self.e.run_bounded([sys.executable, '-I', '-B', '-c', code],
                                  self.root, {'PATH':str(Path(sys.executable).parent)}, **limits)
 
+    def test_project_module_checks_resolve_to_present_sources(self):
+        for module in self.e.MODULES:
+            components = module.strip('()').split()
+            if components[0] == 'securityops':
+                with self.subTest(module=module):
+                    self.assertTrue(ROOT.joinpath(*components).with_suffix('.scm').is_file())
+        self.assertIn('(securityops sessions)', self.e.MODULES)
+        self.assertIn('(securityops home)', self.e.MODULES)
+
     def shell_syntax_fixture(self, broken=None):
         # Execute the real dispatch AST, not a replica of its command builder.
         # Bash really parses bounded inert fixtures; ShellCheck is an argv-only
@@ -611,6 +620,10 @@ class Probe(unittest.TestCase):
         self.assertEqual((code, report['status']), (0, 'PASS'))
         self.assertEqual(len(calls), 2)
         self.assertEqual(sum(argv[1:2] == ['time-machine'] for argv,_,_ in observations), 1)
+        resolver = next(argv for argv, _, _ in observations
+                        if argv[1:2] == ['time-machine'])
+        self.assertIn('--substitute-urls=https://substitutes.securityops.com.br '
+                      'https://ci.guix.gnu.org', resolver)
         self.assertNotEqual(report['bootstrap_tools'], report['tools'])
         self.assertIn('channels.guix', report['pinned_guix']['inputs'])
         after = [(argv,env) for argv,env,resolved in observations if resolved]
@@ -702,7 +715,7 @@ class Probe(unittest.TestCase):
                 self.assertEqual(item['bytecode'],[])
                 self.assertEqual(set(item['environment_keys']) & set(poisoned),{'PYTHONHASHSEED'})
                 self.assertNotIn('',item['path'])
-                for unsafe in (str(ambient),item['source'],item['source']+'/tools/validation'):
+                for unsafe in (str(ambient),item['source'],item['source']+'/.dsh/eval'):
                     self.assertNotIn(unsafe,item['path'])
 
     def test_main_real_worker_failure_stops_before_second_pass(self):

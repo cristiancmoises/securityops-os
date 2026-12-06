@@ -91,7 +91,7 @@ unset inherited_name
 IFS=$' \t\n'
 SRC_LINK=/etc/securityops/src     # embedded (securityops …) modules, for guix -L
 SRC=""
-SUBSTITUTE_URLS="https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org"
+SUBSTITUTE_URLS="https://substitutes.securityops.com.br https://ci.guix.gnu.org"
 PINNED_CHANNELS=""
 TITLE="Security Ops OS · Installer"
 RUNTIME_DIR=/run/securityops-installer
@@ -594,7 +594,13 @@ on_err(){
   if [ "$COW_HELPER_ACTIVE" = 1 ]; then
     die "The COW helper did not terminate; target/private cleanup is blocked. Do not reuse the target until recovery diagnostics complete."
   fi
-  if [ "$WIPED" = 1 ]; then
+  if [ "$WIPED" = 1 ] && [ "${MODE:-erase}" = alongside ]; then
+    cleanup_target_state || true
+    die "Installer aborted on error (line $1). Existing partitions, including
+Windows and its EFI files, were not resized, moved or formatted, but a new
+Security Ops partition may have been created in the free space. Re-run the
+installer, or delete that partition in Windows Disk Management to reclaim it."
+  elif [ "$WIPED" = 1 ]; then
     cleanup_target_state || true
     die "Installer aborted on error (line $1). The target disk was PARTIALLY
 MODIFIED. Installer-owned mounts/mappings were cleaned where possible; inspect
@@ -774,7 +780,11 @@ apply_live_keyboard_layout(){
       done
       shopt -u nullglob
       if [ "${#sway_sockets[@]}" -eq 1 ]; then
-        sway_command="input type:keyboard xkb_layout \"$xkb_layout\"; input type:keyboard xkb_variant \"$xkb_variant\""
+        # Sway compiles the keymap after every subcommand.  Setting the layout
+        # first would pair it with the previous variant (us(abnt2) from the
+        # live br/abnt2 session) and fail, so clear the variant, set the
+        # layout, then set the requested variant.
+        sway_command="input type:keyboard xkb_variant \"\"; input type:keyboard xkb_layout \"$xkb_layout\"; input type:keyboard xkb_variant \"$xkb_variant\""
         if "$TRUSTED_SETUID_SUDO" -u "#$caller_uid" -- \
              "$TRUSTED_SWAYMSG" -s "${sway_sockets[0]}" "$sway_command" \
              >>"$LOG" 2>&1; then
@@ -932,7 +942,48 @@ secure_boot_state(){
   esac
 }
 
+# One line per partition of the target: NODE START_BYTES SIZE_BYTES TYPE PARTUUID.
+partition_snapshot(){
+  local node kind node_real major_minor start size ptype partuuid
+  while read -r node kind; do
+    [ "$kind" = part ] || continue
+    node_real=$(readlink -f -- "$node" 2>/dev/null) || return 1
+    major_minor=$(lsblk -dnro MAJ:MIN "$node_real" 2>/dev/null) || return 1
+    [[ "$major_minor" =~ ^[0-9]+:[0-9]+$ ]] || return 1
+    start=$(<"/sys/dev/block/$major_minor/start") || return 1
+    size=$(blockdev --getsize64 "$node_real" 2>/dev/null) || return 1
+    ptype=$(lsblk -dnro PARTTYPE "$node_real" 2>/dev/null | tr 'A-F' 'a-f')
+    partuuid=$(lsblk -dnro PARTUUID "$node_real" 2>/dev/null | tr 'A-F' 'a-f')
+    [[ "$start" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ && -n "$ptype" && -n "$partuuid" ]] || return 1
+    printf '%s %s %s %s %s\n' "$node_real" "$((start * 512))" "$size" "$ptype" "$partuuid"
+  done < <(lsblk -nrpo NAME,TYPE "$TARGET_DISK" 2>/dev/null)
+}
+
+# Install-alongside invariant, re-checked before every later destructive step:
+# the table is exactly the reviewed one plus the single new partition, the ESP
+# is the original (never reformatted) one, and the disk was not swapped.
+validate_alongside_partition_layout(){
+  local p1_real p2_real post_diskseq current expected
+  [ -b "$P1" ] && [ -b "$P2" ] && [ -n "${ALONGSIDE_NEW_LINE:-}" ] || return 1
+  p1_real=$(readlink -f -- "$P1" 2>/dev/null || true)
+  p2_real=$(readlink -f -- "$P2" 2>/dev/null || true)
+  [ "$p1_real" = "$ESP_DEV" ] && [ "$p2_real" = "${ALONGSIDE_NEW_LINE%% *}" ] || return 1
+  post_diskseq=$(blockdev --getdiskseq "$TARGET_DISK" 2>/dev/null || true)
+  [ "$post_diskseq" = "$TARGET_DISKSEQ" ] || return 1
+  current=$(partition_snapshot | sort) || return 1
+  expected=$(printf '%s\n%s\n' "$SNAP_BEFORE" "$ALONGSIDE_NEW_LINE" | sed '/^$/d' | sort)
+  [ -n "$current" ] && [ "$current" = "$expected" ] || return 1
+  awk -v node="$p1_real" '
+    $1 == node && $4 == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { found = 1 }
+    END { exit !found }' <<<"$current" || return 1
+  log "validated alongside GPT: shared ESP $p1_real unchanged; new $ALONGSIDE_NEW_LINE"
+}
+
 validate_created_partition_layout(){
+  if [ "${MODE:-erase}" = alongside ]; then
+    validate_alongside_partition_layout
+    return "$?"
+  fi
   local p1_real p2_real p1_parent p2_parent p1_kind p2_kind
   local p1_major_minor p2_major_minor p1_start_sectors p2_start_sectors
   local p1_start_bytes p2_start_bytes p1_size_bytes p2_size_bytes
@@ -998,6 +1049,23 @@ require_target_identity(){
     die "Target device identity changed before $phase. Refusing the next destructive open."
 }
 
+require_installed_root(){
+  local phase=$1 source
+  require_target_identity "$phase"
+  validate_created_partition_layout || die "Partition layout changed before $phase."
+  source=$(findmnt --noheadings --raw --nofsroot -o SOURCE -M /mnt) || \
+    die "Target root is no longer mounted before $phase."
+  [ -b "$source" ] && [ "$source" -ef "$ROOTDEV" ] && \
+    [ "$(findmnt -nro FSROOT -M /mnt)" = / ] || \
+    die "Mounted target root differs from the formatted filesystem before $phase."
+}
+
+create_target_directories(){
+  # mkdir fails on existing entries, including links, on the freshly
+  # formatted root. The enclosing installer retains its private umask.
+  (umask 022; mkdir -- "$1/boot" "$1/etc" && mkdir -- "$1/boot/efi" "$1/etc/securityops")
+}
+
 require_target_unclaimed_identity(){
   local phase=$1 busy_reason
   require_target_identity "$phase"
@@ -1009,19 +1077,25 @@ require_target_unclaimed_identity(){
 # ---------------------------------------------------------------------------
 # 0. Welcome
 # ---------------------------------------------------------------------------
-whiptail --title "$TITLE" --msgbox "$BANNER\n\nWelcome to the Security Ops OS guided installer.\n\nThis installs Security Ops OS, a hardened GNU/Linux distribution managed declaratively with GNU Guix.\nNothing is written until you confirm the target device by name." 22 74
+MODE=erase                     # erase | alongside (keep Windows)
+whiptail --title "$TITLE" --msgbox "$BANNER\n\nWelcome to the Security Ops OS guided installer.\n\nThis installs Security Ops OS, a hardened GNU/Linux distribution managed\ndeclaratively with GNU Guix. You can keep Windows and install next to it.\nArrows move, Space selects, Enter confirms, Tab reaches the buttons.\nNothing is written until you type the confirmation word." 22 76
 
 # The generated config uses grub-efi + a vfat ESP, so it only boots on UEFI.
 # Refuse legacy-BIOS boots up front rather than producing an unbootable install.
-[ -d /sys/firmware/efi ] || die "This machine appears to have booted in legacy
-BIOS mode. The Security Ops installer currently supports UEFI systems only —
-reboot in UEFI mode and try again."
+[ -d /sys/firmware/efi ] || die "This PC started the installer in legacy BIOS (CSM)
+mode. Security Ops installs in UEFI mode only, the same mode Windows 10/11 uses.
+Restart, open the boot menu (often F12, F11, F9 or Esc) and choose the entry
+that begins with \"UEFI:\" for this USB stick."
 SECURE_BOOT_STATE=$(secure_boot_state /sys/firmware/efi/efivars)
 case "$SECURE_BOOT_STATE" in
   enabled)
     die "UEFI Secure Boot is enabled, but this release does not yet install a
-signed GRUB/kernel chain. Disable Secure Boot before installation; the installer
-will not erase a disk and leave an unbootable system." ;;
+signed GRUB/kernel chain. Nothing was changed.
+
+Turn Secure Boot off: restart, open the firmware setup (often F2, Del, F10 or
+Esc at power-on; from Windows: Settings > System > Recovery > Advanced startup >
+Troubleshoot > UEFI Firmware Settings), set Secure Boot to Disabled on the
+Security or Boot tab, save, and boot this USB stick again." ;;
   disabled) ;;
   unavailable)
     die "UEFI mode is active, but the SecureBoot variable is unavailable. Because
@@ -1031,6 +1105,30 @@ SecureBoot=0 reading before any disk can be erased." ;;
     die "The UEFI Secure Boot variable could not be interpreted safely. Refusing
 to install until boot policy can be determined." ;;
 esac
+
+# Non-blocking checklist: these do not make an install unsafe, only likely to
+# fail half-way (power loss) or stall (no network for substitutes).
+PREFLIGHT=""
+power_on_battery=no
+for supply in /sys/class/power_supply/*; do
+  [ -r "$supply/type" ] || continue
+  case "$(cat -- "$supply/type" 2>/dev/null || true)" in
+    Battery) [ "$(cat -- "$supply/status" 2>/dev/null || true)" != Discharging ] || \
+               power_on_battery=yes ;;
+  esac
+done
+[ "$power_on_battery" = no ] || PREFLIGHT+="• Running on battery. Plug in the charger: a power loss during the
+  install leaves the disk half-written.\n\n"
+if ! ip route show default 2>/dev/null | grep -q .; then
+  PREFLIGHT+="• No network connection detected. The installer downloads the system.
+  Connect a cable, or set up Wi-Fi with the network icon or \`nmtui' in a
+  terminal, then continue.\n\n"
+fi
+if [ -n "$PREFLIGHT" ]; then
+  whiptail --title "$TITLE — before you start" --yes-button "Continue" \
+    --no-button "Quit" --yesno "Please check:\n\n$PREFLIGHT" 18 76 || exit 0
+fi
+unset PREFLIGHT power_on_battery supply
 
 # ---------------------------------------------------------------------------
 # 1. Keyboard / locale / timezone
@@ -1074,8 +1172,11 @@ else
   ZI=/run/current-system/profile/share/zoneinfo
   # %P prints the path relative to the region dir, so nested zones like
   # Argentina/Buenos_Aires and Indiana/Indianapolis are reachable too.
-  mapfile -t CITIES < <(find "$ZI/$TZREGION" -type f -printf '%P\n' 2>/dev/null | sort)
-  ARGS=(); for c in "${CITIES[@]}"; do ARGS+=("$c" ""); done
+  cities=$(find "$ZI/$TZREGION" -type f -printf '%P\n' 2>>"$LOG" | sort) ||
+    die "Cannot read the time zone database for $TZREGION."
+  [[ -n $cities ]] || die "No cities found in the time zone database for $TZREGION."
+  ARGS=()
+  while IFS= read -r city; do ARGS+=("$city" ""); done <<< "$cities"
   CITY=$(menu "Timezone ($TZREGION/…):" "${ARGS[@]}") || exit 1
   TIMEZONE="$TZREGION/$CITY"
 fi
@@ -1154,17 +1255,10 @@ DESKTOP=$(menu "Desktop / window manager:" \
 # ---------------------------------------------------------------------------
 # 4. Disk, encryption, filesystem
 # ---------------------------------------------------------------------------
-# TYPE + SIZE are single tokens; MODEL (last) may contain spaces — so filter on
-# the fixed-position TYPE column and take everything after SIZE as the model.
-mapfile -t DISKS < <(lsblk -dn -o NAME,TYPE,SIZE,MODEL | \
-  awk '$2=="disk" && $1 !~ /^(zram|loop|sr|fd|md|dm-)/ {name=$1; size=$3; $1=$2=$3=""; sub(/^ +/,""); printf "%s\t%s  %s\n", name, size, $0}')
-[ "${#DISKS[@]}" -gt 0 ] || die "No disks detected."
-DARGS=(); for d in "${DISKS[@]}"; do DARGS+=("/dev/$(echo "$d"|cut -f1)" "$(echo "$d"|cut -f2-)"); done
-DISK=$(menu "Target disk (WILL BE ERASED):" "${DARGS[@]}") || exit 1
-[ -b "$DISK" ] || die "$DISK is not a block device."
 # Guard 1: resolve root= from the kernel command line and refuse its physical
 # backing disk.  Fail closed if a non-optical live root cannot be traced: an
 # installer that cannot identify its own medium is not safe to partition disks.
+# Resolved before the disk menu so the boot medium is never even offered.
 ROOT_SPEC=$(cmdline_root_spec /proc/cmdline || true)
 [ -n "$ROOT_SPEC" ] || die "Could not identify the live root from /proc/cmdline.
 Refusing to partition any disk because the boot medium cannot be protected."
@@ -1184,6 +1278,81 @@ done
 if [ "${#LIVE_BACKING_DISKS[@]}" -gt 0 ]; then
   mapfile -t LIVE_BACKING_DISKS < <(printf '%s\n' "${LIVE_BACKING_DISKS[@]}" | sort -u)
 fi
+
+MINIMUM_DISK_BYTES=$((64 * 1024 * 1024 * 1024))
+MINIMUM_FREE_MIB=$((64 * 1024))      # install-alongside: unallocated space
+MINIMUM_ESP_FREE_MIB=30              # GRUB EFI image + fonts need far less
+WINDOWS_LOADER=EFI/Microsoft/Boot/bootmgfw.efi
+
+is_live_backing_disk(){
+  local live_disk
+  for live_disk in "${LIVE_BACKING_DISKS[@]}"; do
+    [ "$live_disk" != "$1" ] || return 0
+  done
+  return 1
+}
+disk_layout(){ lsblk -nP -p -o NAME,TYPE,FSTYPE,PARTTYPE "$1" 2>/dev/null; }
+free_mib(){ local f; read -r _ _ f <<<"${D_FREE[$1]}"; printf '%s\n' "${f:-0}"; }
+
+# Survey every candidate disk once (read-only): size, model, contents, free space.
+declare -A D_DESC=() D_TAGS=() D_FREE=()
+CANDIDATES=()
+mapfile -t ALL_DISKS < <(lsblk -dnpo NAME,TYPE | \
+  awk '$2=="disk" && $1 !~ /^\/dev\/(zram|loop|sr|fd|md|dm-)/ {print $1}')
+for candidate_disk in "${ALL_DISKS[@]}"; do
+  candidate_disk=$(readlink -f -- "$candidate_disk" 2>/dev/null || true)
+  [ -b "$candidate_disk" ] || continue
+  ! is_live_backing_disk "$candidate_disk" || continue
+  candidate_bytes=$(blockdev --getsize64 "$candidate_disk" 2>/dev/null || true)
+  [[ "$candidate_bytes" =~ ^[0-9]+$ ]] || continue
+  candidate_model=$(lsblk -dno MODEL "$candidate_disk" 2>/dev/null | sed 's/[[:space:]]*$//' || true)
+  candidate_tags=$(disk_layout "$candidate_disk" | securityops_disk_tags)
+  candidate_free=$(parted -m -s "$candidate_disk" unit MiB print free 2>/dev/null | \
+    securityops_largest_free_region || true)
+  candidate_label="$(securityops_human_mib $((candidate_bytes / 1048576)))  ${candidate_model:-disk}"
+  [[ " $candidate_tags " != *" windows "* ]] || candidate_label+="  [Windows]"
+  [[ " $candidate_tags " != *" bitlocker "* ]] || candidate_label+="  [BitLocker]"
+  [[ " $candidate_tags " != *" linux "* ]] || candidate_label+="  [Linux]"
+  D_DESC[$candidate_disk]=$candidate_label
+  D_TAGS[$candidate_disk]=$candidate_tags
+  D_FREE[$candidate_disk]=${candidate_free:-0 0 0}
+  CANDIDATES+=("$candidate_disk")
+done
+unset candidate_disk candidate_bytes candidate_model candidate_tags candidate_free candidate_label
+[ "${#CANDIDATES[@]}" -gt 0 ] || die "No installable disk was found. The USB stick you
+booted from is never offered."
+
+while :; do
+  MODE=$(menu "How do you want to install Security Ops OS?" \
+    "alongside" "Install alongside Windows: keep Windows and your files" \
+    "erase"     "Erase a whole disk: deletes EVERYTHING on that disk") || exit 1
+  DARGS=()
+  for candidate_disk in "${CANDIDATES[@]}"; do
+    if [ "$MODE" = alongside ]; then
+      [[ " ${D_TAGS[$candidate_disk]} " == *" esp "* ]] || continue
+      [ "$(free_mib "$candidate_disk")" -ge "$MINIMUM_FREE_MIB" ] || continue
+      DARGS+=("$candidate_disk" "${D_DESC[$candidate_disk]} · $(securityops_human_mib "$(free_mib "$candidate_disk")") free")
+    else
+      DARGS+=("$candidate_disk" "${D_DESC[$candidate_disk]}")
+    fi
+  done
+  if [ "${#DARGS[@]}" -eq 0 ]; then
+    msg "No disk has enough unallocated space to install next to Windows.
+At least $(securityops_human_mib "$MINIMUM_FREE_MIB") of unallocated space is needed on a GPT disk
+that already has an EFI system partition.
+
+To make room, start Windows and:
+  1. Press Win+X, then open Disk Management.
+  2. Right-click the C: drive, choose Shrink Volume, enter 71680 MB (70 GB).
+  3. Leave the new space Unallocated (do not format it).
+Then boot this USB stick again and run the installer." 20 76
+    continue
+  fi
+  DISK=$(menu "Choose the disk:" "${DARGS[@]}") || continue
+  break
+done
+unset candidate_disk
+[ -b "$DISK" ] || die "$DISK is not a block device."
 TARGET_DISK=$(readlink -f -- "$DISK")
 TARGET_TYPE=$(lsblk -dnro TYPE "$TARGET_DISK" 2>/dev/null || true)
 TARGET_MAJMIN=$(lsblk -dnro MAJ:MIN "$TARGET_DISK" 2>/dev/null || true)
@@ -1192,7 +1361,6 @@ TARGET_SIZE=$(blockdev --getsize64 "$TARGET_DISK" 2>/dev/null || true)
 TARGET_DISKSEQ=$(blockdev --getdiskseq "$TARGET_DISK" 2>/dev/null || true)
 TARGET_WWN=$(lsblk -dnro WWN "$TARGET_DISK" 2>/dev/null | tr -d '[:space:]')
 TARGET_SERIAL=$(lsblk -dnro SERIAL "$TARGET_DISK" 2>/dev/null | tr -d '[:space:]')
-MINIMUM_DISK_BYTES=$((64 * 1024 * 1024 * 1024))
 if [ "$TARGET_TYPE" != disk ] || [ -z "$TARGET_MAJMIN" ] || \
    [ -z "$TARGET_SYSFS" ] || [[ ! "$TARGET_SIZE" =~ ^[0-9]+$ ]] || \
    [[ ! "$TARGET_DISKSEQ" =~ ^[0-9]+$ ]]; then
@@ -1210,6 +1378,62 @@ done
 TARGET_BUSY_REASON=$(device_tree_busy_reason "$TARGET_DISK")
 [ -z "$TARGET_BUSY_REASON" ] || \
   die "$DISK is in use: $TARGET_BUSY_REASON. Deactivate it explicitly, then restart the installer."
+
+DISK_TAGS=${D_TAGS[$TARGET_DISK]:-}
+ESP_DEV=""
+WINDOWS_CHAINLOAD=no
+if [ "$MODE" = alongside ]; then
+  read -r FREE_START FREE_END FREE_MIB <<<"${D_FREE[$TARGET_DISK]:-0 0 0}"
+  [[ "$FREE_START" =~ ^[0-9]+$ && "$FREE_END" =~ ^[0-9]+$ && "$FREE_MIB" =~ ^[0-9]+$ ]] && \
+    [ "$FREE_MIB" -ge "$MINIMUM_FREE_MIB" ] || \
+    die "The unallocated space on $DISK could not be measured safely. Nothing was changed."
+  REGION_START_BYTES=$((FREE_START * 1048576))
+  REGION_END_BYTES=$(((FREE_END + 1) * 1048576))
+  ESP_DEV=$(disk_layout "$TARGET_DISK" | securityops_find_esp) || \
+    die "$DISK has no single EFI system partition to share. Nothing was changed."
+  ESP_DEV=$(readlink -f -- "$ESP_DEV")
+  [ "$(readlink -f -- "$(lsblk -dnpo PKNAME "$ESP_DEV" 2>/dev/null)" 2>/dev/null)" = "$TARGET_DISK" ] || \
+    die "The EFI system partition $ESP_DEV does not belong to $DISK. Nothing was changed."
+  [ "$(blkid -s TYPE -o value "$ESP_DEV" 2>/dev/null || true)" = vfat ] || \
+    die "The EFI system partition $ESP_DEV is not FAT-formatted. Nothing was changed."
+  # Inspect the shared ESP read-only, in a private directory, before any write.
+  ESP_PROBE=$(mktemp -d -p "$RUNTIME_DIR" esp-probe.XXXXXXXX) || \
+    die "Could not create a private probe directory. Nothing was changed."
+  mount -o ro,nodev,nosuid,noexec "$ESP_DEV" "$ESP_PROBE" || {
+    rmdir -- "$ESP_PROBE"
+    die "Could not mount $ESP_DEV read-only for inspection. Nothing was changed."
+  }
+  ESP_FREE_MIB=$(df -Pm -- "$ESP_PROBE" | awk 'NR == 2 { print $4 }')
+  if [ -f "$ESP_PROBE/$WINDOWS_LOADER" ] && [ ! -L "$ESP_PROBE/$WINDOWS_LOADER" ]; then
+    WINDOWS_CHAINLOAD=yes
+  fi
+  umount -- "$ESP_PROBE"
+  rmdir -- "$ESP_PROBE"
+  unset ESP_PROBE
+  [[ "$ESP_FREE_MIB" =~ ^[0-9]+$ ]] && [ "$ESP_FREE_MIB" -ge "$MINIMUM_ESP_FREE_MIB" ] || \
+    die "The EFI system partition $ESP_DEV has only ${ESP_FREE_MIB:-?} MiB free; at least
+$MINIMUM_ESP_FREE_MIB MiB are needed for the boot loader. Nothing was changed."
+  SNAP_SELECTED=$(partition_snapshot) || \
+    die "Could not read the existing partition table of $DISK. Nothing was changed."
+  log "alongside: ESP $ESP_DEV free=${ESP_FREE_MIB}MiB windows-loader=$WINDOWS_CHAINLOAD region=${FREE_START}-${FREE_END}MiB"
+  if [[ " $DISK_TAGS " == *" bitlocker "* ]]; then
+    yesno "BitLocker protects Windows on this disk.
+
+Windows and its data are not touched, but after the boot entries change
+Windows may ask ONCE for the BitLocker recovery key. Make sure you have it
+(https://aka.ms/myrecoverykey, printed or saved), or suspend BitLocker in
+Windows first.
+
+Do you have your recovery key?" 16 76 || exit 0
+  fi
+elif [[ " $DISK_TAGS " == *" windows "* ]]; then
+  yesno "WINDOWS WAS FOUND ON $DISK.
+
+\"Erase a whole disk\" deletes Windows and ALL files on this disk forever.
+To keep Windows, choose No and pick \"Install alongside Windows\".
+
+Erase Windows and everything on $DISK?" 14 76 || exit 0
+fi
 
 if yesno "Encrypt the root volume with LUKS2?\n\n(Strongly recommended. The UEFI system partition remains unencrypted. You'll set a passphrase now.)"; then
   ENCRYPT=yes
@@ -1264,9 +1488,19 @@ done
 # ---------------------------------------------------------------------------
 # 5. Summary + typed confirmation
 # ---------------------------------------------------------------------------
-SUMMARY="Please review — this will ERASE $DISK:
+if [ "$MODE" = alongside ]; then
+  SUMMARY="Please review — Security Ops will be installed NEXT TO Windows:
 
-  Disk        : $DISK
+  Disk        : $DISK  ${D_DESC[$TARGET_DISK]}
+  New space   : $(securityops_human_mib "$FREE_MIB") of unallocated space
+  Kept as-is  : every existing partition (Windows, recovery, EFI)
+  Boot menu   : $([ "$WINDOWS_CHAINLOAD" = yes ] && echo 'Security Ops + Windows' || echo 'Security Ops (Windows loader not found)')"
+else
+  SUMMARY="Please review — this will ERASE EVERYTHING on $DISK:
+
+  Disk        : $DISK  ${D_DESC[$TARGET_DISK]}"
+fi
+SUMMARY+="
   Encryption  : $([ "$ENCRYPT" = yes ] && echo 'LUKS2 (yes)' || echo 'none')
   Filesystem  : $FS
   Desktop     : $DESKTOP
@@ -1280,8 +1514,16 @@ SUMMARY="Please review — this will ERASE $DISK:
 # Show the full review in a TALL msgbox (an inputbox would clip the last lines),
 # then ask for the typed confirmation in its own short box.
 whiptail --title "$TITLE — review" --scrolltext --msgbox "$SUMMARY" 20 76
-CONFIRM=$(input "This ERASES $DISK. To proceed, type the target device path EXACTLY:" "") || exit 1
-[ "$CONFIRM" = "$DISK" ] || die "Confirmation did not match ($CONFIRM ≠ $DISK). Aborted — nothing changed."
+if [ "$MODE" = alongside ]; then
+  CONFIRM_WORD=INSTALL
+  CONFIRM_PROMPT="Type INSTALL (in capitals) to add Security Ops in the free space of\n$DISK. Existing partitions, including Windows, will not be modified."
+else
+  CONFIRM_WORD=ERASE
+  CONFIRM_PROMPT="Type ERASE (in capitals) to delete everything on\n$DISK  ${D_DESC[$TARGET_DISK]}\nand install Security Ops."
+fi
+CONFIRM=$(whiptail --title "$TITLE — confirm" --inputbox "$CONFIRM_PROMPT" 12 76 "" 3>&1 1>&2 2>&3) || exit 1
+[ "$CONFIRM" = "$CONFIRM_WORD" ] || \
+  die "You typed '$CONFIRM' instead of '$CONFIRM_WORD'. Aborted — nothing changed."
 
 # ===========================================================================
 # EXECUTION — from here on the disk is modified.
@@ -1346,8 +1588,43 @@ for live_disk in "${CURRENT_LIVE_BACKING_DISKS[@]}"; do
     die "The confirmed target now backs the live system. Refusing to wipe it."
 done
 
+if [ "$MODE" = alongside ]; then
+  SNAP_BEFORE=$(partition_snapshot) || \
+    die "Could not re-read the partition table of $DISK. Nothing was changed."
+  [ "$SNAP_BEFORE" = "$SNAP_SELECTED" ] || \
+    die "The partition table of $DISK changed after you reviewed it. Nothing was changed."
+fi
+
 WIPED=1                        # the on_err trap now cleans up + tells the truth
 {
+if [ "$MODE" = alongside ]; then
+# --- add ONE partition in the largest unallocated region -------------------
+# Existing partitions (Windows, recovery, the ESP) are never resized, moved,
+# retyped or formatted; the new node is identified by diffing snapshots.
+log "alongside: mkpart ${FREE_START}MiB-${FREE_END}MiB on $TARGET_DISK"
+require_target_unclaimed_identity "alongside partition creation"
+parted -s -a optimal "$TARGET_DISK" unit MiB mkpart securityops-root "$FREE_START" "$FREE_END"
+require_target_unclaimed_identity "partition-table reread"
+blockdev --rereadpt "$TARGET_DISK"
+require_target_unclaimed_identity "partition probe"
+partprobe "$TARGET_DISK"
+udevadm settle --timeout=15
+ALONGSIDE_NEW_LINE=""
+for _ in $(seq 1 75); do
+  snapshot_after=$(partition_snapshot 2>/dev/null || true)
+  ALONGSIDE_NEW_LINE=$(securityops_alongside_new_partition "$SNAP_BEFORE" "$snapshot_after" \
+    "$REGION_START_BYTES" "$REGION_END_BYTES" || true)
+  [ -n "$ALONGSIDE_NEW_LINE" ] && [ -b "${ALONGSIDE_NEW_LINE%% *}" ] && break
+  sleep 0.2
+done
+unset snapshot_after
+[ -n "$ALONGSIDE_NEW_LINE" ] || die "The new partition did not appear exactly as planned. Existing
+partitions were not resized, moved or formatted; inspect the private log."
+P1=$ESP_DEV                    # shared ESP: mounted later, NEVER formatted
+P2=${ALONGSIDE_NEW_LINE%% *}
+validate_created_partition_layout || \
+  die "The kernel partition view does not match the planned layout. Refusing to format."
+else
 # --- partition: GPT, 512M ESP + rest for root ------------------------------
 log "wiping + partitioning $DISK"
 require_target_unclaimed_identity "wipefs"
@@ -1376,6 +1653,7 @@ validate_created_partition_layout || \
 require_target_unclaimed_identity "ESP formatting"
 validate_created_partition_layout || die "Partition identity changed before ESP formatting."
 mkfs.fat -F32 -n EFI "$P1"
+fi
 
 # --- optional LUKS ---------------------------------------------------------
 if [ "$ENCRYPT" = yes ]; then
@@ -1450,7 +1728,8 @@ else
   mount "$ROOTDEV" /mnt
 fi
 TARGET_MOUNTED=1
-mkdir -p /mnt/boot/efi /mnt/etc
+require_installed_root "target directory creation"
+create_target_directories /mnt
 require_target_identity "ESP mount"
 validate_created_partition_layout || die "Partition identity changed before ESP mount."
 mount "$P1" /mnt/boot/efi
@@ -1482,14 +1761,20 @@ log "generating config.scm ($DESKTOP / $FS / encrypt=$ENCRYPT)"
   --locale "$LOCALE" --tz "$TIMEZONE" --keymap "$KEYMAP" --xkbvariant "$XKBVARIANT" \
   --desktop "$DESKTOP" --fs "$FS" --encrypt "$ENCRYPT" \
   --root-uuid "$ROOT_UUID" --efi-uuid "$EFI_UUID" \
-  --luks-uuid "${LUKS_UUID:-}" 2>>"$LOG"
+  --luks-uuid "${LUKS_UUID:-}" \
+  --windows-chainload "$WINDOWS_CHAINLOAD" 2>>"$LOG"
 
 # Copy the (securityops …) module tree to the TARGET so the installed system can
 # use its pinned time-machine for every future reconfigure.  `guix system init'
 # does not carry these source modules across on its own.
+# The copy gets fresh timestamps and is also the `-L' tree for `system init':
+# the pinned securityops channel ships modules with the same names, and Guile
+# prefers a channel .go over a same-named source that is not newer than it.
+# Store files are dated 1970, so with "$SRC" itself the channel's compiled
+# modules would replace the OS-local packages.
 log "copying securityops src to target"
-mkdir -p /mnt/etc/securityops
-cp -a -- "$SRC" /mnt/etc/securityops/src 2>>"$LOG" || \
+TARGET_SRC=/mnt/etc/securityops/src
+cp -a --no-preserve=timestamps -- "$SRC" "$TARGET_SRC" 2>>"$LOG" || \
   die "Could not copy the authenticated Security Ops modules to the target. The disk is partially prepared, but no unsupported manual-finish path is offered."
 
 # ---------------------------------------------------------------------------
@@ -1512,6 +1797,7 @@ cat <<BANNER
 BANNER
 GUIX_DB_BACKUP_FILE=$(securityops_private_tempfile "$RUNTIME_DIR" guix-db) || \
   die "Could not create a protected Guix database snapshot path."
+require_installed_root "pinned target system initialization"
 # Run the helper as a direct, monitored child in its own session/process group.
 # Bash traps forward HUP/INT/TERM/QUIT and do not release target/private state
 # until this exact child and every member of its group have terminated.
@@ -1522,7 +1808,7 @@ COW_HELPER_PGID=""
 GUILE_EXTENSIONS_PATH="$TRUSTED_GUILE_EXTENSIONS" \
 "$TRUSTED_SETSID" "$TRUSTED_FLOCK" -n -E 75 --no-fork "$COW_LOCK_FILE" \
   "$TRUSTED_GUILE" -L "$TRUSTED_GUILE_SITE" -C "$TRUSTED_GUILE_CCACHE" \
-  -s "$COW_INIT_HELPER" /mnt /mnt/etc/config.scm "$PINNED_CHANNELS" "$SRC" \
+  -s "$COW_INIT_HELPER" /mnt /mnt/etc/config.scm "$PINNED_CHANNELS" "$TARGET_SRC" \
   "$SUBSTITUTE_URLS" "$GUIX_DB_BACKUP_FILE" "$TRUSTED_CERT_FILE" \
   "$TRUSTED_CERT_DIR" "$PRIVILEGED_STATE_ROOT" "$$" \
   "$INSTALLER_START_TIME" "$TRUSTED_FLOCK" "$TRUSTED_GUIX" >>"$LOG" 2>&1 &
@@ -1569,21 +1855,33 @@ if [ "$rc" -eq 0 ]; then
   [ ! -e "$GUIX_DB_BACKUP_FILE" ] || \
     die "Mount-namespace init returned success but left its Guix database snapshot behind."
   GUIX_DB_BACKUP_FILE=""
-else
+elif [ -e "$GUIX_DB_BACKUP_FILE" ]; then
   log "mount-namespace system init failed; protected database snapshot retained at $GUIX_DB_BACKUP_FILE"
+else
+  # The helper deletes its snapshot only after a complete cleanup.
+  log "mount-namespace system init failed; the helper completed its cleanup and removed its database snapshot"
 fi
 
 # grub.cfg is written at the very END of `guix system init' (bootloader install
 # is the last step), so its presence + rc==0 is a trustworthy success signal —
 # unlike /mnt/gnu/store, which appears early and would false-positive.
 if [ "$rc" -eq 0 ] && [ -e /mnt/boot/grub/grub.cfg ]; then
+  require_installed_root "administrative account activation"
+  [ ! -L /mnt/etc ] && [ "$(stat -c '%u:%g:%a' /mnt/etc)" = 0:0:755 ] && \
+    [ "$(findmnt -nro ID -T /mnt/etc)" = "$(findmnt -nro ID -M /mnt)" ] || \
+    die "Installed account directory is unsafe."
   # Guix deliberately preserves an existing shadow entry on later
   # reconfigurations.  Activate only the validated administrative account now,
   # after its locked declaration has built successfully.  chpasswd receives the
   # username/verifier pair on stdin inside the target root; neither value is an
   # argument, environment entry, or log payload.
-  for account_file in /mnt/etc/passwd /mnt/etc/shadow; do
-    if [ ! -f "$account_file" ] || [ -L "$account_file" ]; then
+  root_mount_id=$(findmnt -nro ID -M /mnt)
+  for account_file in /mnt/etc/passwd /mnt/etc/group /mnt/etc/shadow; do
+    account_mode=644
+    [ "$account_file" != /mnt/etc/shadow ] || account_mode=600
+    if [ ! -f "$account_file" ] || [ -L "$account_file" ] || \
+       [ "$(stat -c '%u:%g:%a:%h' "$account_file")" != "0:0:$account_mode:1" ] || \
+       [ "$(findmnt -nro ID -T "$account_file")" != "$root_mount_id" ]; then
       die "Installed account database is missing or unsafe: $account_file"
     fi
   done
@@ -1642,8 +1940,14 @@ if [ "$rc" -eq 0 ] && [ -e /mnt/boot/grub/grub.cfg ]; then
   cleanup_target_state || \
     die "Installation finished, but installer-owned mounts or encryption mappings could not be released. Do not reboot until the private log is reviewed."
   REBOOT_NOW=no
+  DONE_NOTE=""
+  if [ "$MODE" = alongside ]; then
+    DONE_NOTE="\n\nAt start-up a menu offers Security Ops or Windows."
+    [ "$ENCRYPT" != yes ] || DONE_NOTE+="\nWith encryption, GRUB asks for the LUKS passphrase before that menu; to start\nWindows without it, use the firmware boot menu (F12/F11/F9/Esc)."
+    DONE_NOTE+="\nIf the PC goes straight into Windows, pick \"SecurityOps\" in the firmware\nboot menu or move it first in the boot order."
+  fi
   if whiptail --title "$TITLE" --yesno \
-      "Security Ops OS is synchronized and installer-owned target state is closed.\n\nReboot now? Keep the installation medium attached until reboot begins, then remove it to avoid returning to the live environment." 14 76; then
+      "Security Ops OS is synchronized and installer-owned target state is closed.$DONE_NOTE\n\nReboot now? Keep the installation medium attached until reboot begins, then remove it to avoid returning to the live environment." 20 78; then
     REBOOT_NOW=yes
   fi
   if [ "$REBOOT_NOW" = yes ]; then

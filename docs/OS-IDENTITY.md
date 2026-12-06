@@ -38,7 +38,7 @@ additional checks for the default, `-s`, `-o`, and `-a` behavior.
 NAME="Security Ops OS"
 ID=securityops
 ID_LIKE=guix
-PRETTY_NAME="Security Ops OS 1.14.0"
+PRETTY_NAME="Security Ops OS 1.14.1"
 ```
 
 It also records `SECURITYOPS_SYSTEM_MANAGER="GNU Guix"` and

@@ -261,7 +261,7 @@ class BuildLockTests(unittest.TestCase):
                    "'import json,os,sys; print(json.dumps([os.getcwd(),sys.argv[1:]]), file=sys.stderr)' "
                    '"$@"; return 78;')
         resources = ['--cores=3', '--max-jobs=1', '--cores=4']
-        cache = '--substitute-urls=https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org'
+        cache = '--substitute-urls=https://substitutes.securityops.com.br https://ci.guix.gnu.org'
         for pinned in (False, True):
             with self.subTest(pinned=pinned):
                 arguments = (('--pinned',) if pinned else ()) + (

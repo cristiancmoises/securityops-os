@@ -155,12 +155,14 @@
   #:use-module (gnu services dbus)
   #:use-module (guix gexp)
   #:use-module (guix packages)
-  #:use-module ((srfi srfi-1) #:select (filter))
+  #:use-module ((guix ui) #:select (package-specification->name+version+output))
+  #:use-module ((srfi srfi-1) #:select (filter filter-map))
   #:use-module (nongnu packages chrome)
   #:use-module (nongnu packages game-client)
   #:use-module (nongnu packages wine)
   #:use-module (securityops packages apps)       ; current VaptVupt + Torando
-  #:use-module (securityops settings)            ; maintainer package removals
+  #:use-module (securityops settings)            ; maintainer package overrides
+  #:use-module (securityops package-selection)
   #:use-module (gnu home)
   #:use-module (gnu home services)
   #:use-module (gnu home services shells)
@@ -216,12 +218,29 @@
 
    ))
 
-;; Apply the same OS-wide removal mask used by config.scm.  Additions are put in
-;; the system profile, so they are already visible to the live user and do not
-;; need to be duplicated in Guix Home.
+;; System overrides must also win over the user's earlier profile search path.
+;; A non-default output does not replace the executable-bearing Home output.
+(define %system-default-output-specifications
+  (filter-map
+   (lambda (specification)
+     (call-with-values
+         (lambda ()
+           (package-specification->name+version+output specification))
+       (lambda (name version output)
+         (and (string=? output "out") (cons name specification)))))
+   %package-additions))
+
+(define %home-fish-package
+  (let ((specification (assoc-ref %system-default-output-specifications "fish")))
+    (if specification
+        (caar (securityops-specifications->packages (list specification)))
+        fish)))
+
 (define %home-packages
   (filter (lambda (package)
-            (not (member (package-name package) %package-removals)))
+            (not (or (member (package-name package) %package-removals)
+                     (assoc-ref %system-default-output-specifications
+                                (package-name package)))))
           %curated-home-packages))
 
 (define %sway-config
@@ -231,14 +250,14 @@
      "output * bg " %wallpaper " fill\n"
      "default_border pixel 2\ndefault_floating_border pixel 2\nhide_edge_borders smart\n"
      ;; Real input handling (adopted from the maintainer's working config).
-     "input type:keyboard { xkb_layout \"br\" xkb_variant \"abnt2\" }\n"
+     "input type:keyboard {\n    xkb_layout \"br\"\n    xkb_variant \"abnt2\"\n}\n"
      "input type:touchpad {\n"
      "    tap enabled\n    drag enabled\n    natural_scroll enabled\n"
      "    scroll_method two_finger\n    click_method button_areas\n"
      "    dwt enabled\n    middle_emulation enabled\n    accel_profile adaptive\n}\n"
-     "input type:pointer { accel_profile flat }\n"
+     "input type:pointer {\n    accel_profile flat\n}\n"
      "exec mako\nexec nm-applet --indicator\nexec $term\n"
-     "bar { swaybar_command waybar }\n"
+     "bar {\n    swaybar_command waybar\n}\n"
      ;; launchers / browser
      "bindsym $mod+Return exec $term\nbindsym $mod+d exec $menu\n"
      "bindsym $mod+e exec librewolf 2>/dev/null || chromium\n"
@@ -289,6 +308,7 @@
     (list
      (service home-fish-service-type
               (home-fish-configuration
+               (package %home-fish-package)
                (config (list (plain-file "conf.fish"
 "set -g fish_greeting ''
 command -q starship; and starship init fish | source

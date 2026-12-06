@@ -29,6 +29,7 @@
   #:use-module (gnu packages xorg)            ; xinit, xset, setxkbmap
   #:use-module (gnu services xorg)            ; xorg-wrapper
   #:use-module (gnu system keyboard)          ; keyboard-layout
+  #:use-module ((securityops packages xmonad) #:prefix curated-xmonad:)
   #:use-module (xlibre)                       ; real XLibre server + DDX modules
   #:use-module (securityops settings)
   #:export (%greeter-command %build-version))
@@ -61,13 +62,29 @@
 set $mod Mod4
 set $term wezterm
 output * bg " %wallpaper-path " fill
-input type:keyboard { xkb_layout \"br\" xkb_variant \"abnt2\" }
-input type:touchpad { tap enabled drag enabled natural_scroll enabled scroll_method two_finger click_method button_areas dwt enabled middle_emulation enabled accel_profile adaptive }
-input type:pointer { accel_profile flat }
+input type:keyboard {
+    xkb_layout \"br\"
+    xkb_variant \"abnt2\"
+}
+input type:touchpad {
+    tap enabled
+    drag enabled
+    natural_scroll enabled
+    scroll_method two_finger
+    click_method button_areas
+    dwt enabled
+    middle_emulation enabled
+    accel_profile adaptive
+}
+input type:pointer {
+    accel_profile flat
+}
 exec mako
 exec nm-applet --indicator
 exec $term
-bar { swaybar_command waybar }
+bar {
+    swaybar_command waybar
+}
 bindsym $mod+Return exec $term
 bindsym $mod+d exec wofi --show drun
 bindsym $mod+q kill
@@ -142,7 +159,7 @@ include /etc/sway/config.d/*
               #$%wallpaper-path " >/dev/null 2>&1 || true; "
               #$(file-append picom "/bin/picom") " --daemon 2>/dev/null || true; "
               #$(file-append wezterm "/bin/wezterm") " start >/dev/null 2>&1 & "
-              "exec " #$(file-append xmonad "/bin/xmonad")))))
+              "exec " #$(file-append curated-xmonad:xmonad "/bin/xmonad")))))
 
 (define %xmonad-launch
   (program-file "securityops-xmonad-xlibre-session"

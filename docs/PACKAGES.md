@@ -1,13 +1,15 @@
-# Security Ops OS — Complete Package Inventory
+# Security Ops OS — Package Selection and Inventory
 
-Every package shipped in the live image, by function. Grounded in
-`config.scm` (system profile), `securityops/home.scm` (Guix Home for the
-`securityops` user), and the **securityops** channel. Generated for build
-`r13 · v1.14.0 · sway · kernel 7.3.4`.
+The curated package selection for `r14 · v1.14.1 · sway · kernel 7.3.5`,
+organized by function. Its sources are `config.scm` (system profile),
+`securityops/home.scm` (Guix Home for the `securityops` user), and the pinned
+**securityops** channel.
 
-This table documents the curated baseline. Maintainer overrides in
-`securityops/settings.json` may add or mask packages without rewriting that
-baseline; inspect the effective changes with `./securityopsctl package changes`.
+The tables below describe the baseline and selected updates. Overrides in
+`securityops/settings.json` can add or mask packages; inspect them with
+`./securityopsctl package changes`. They do not establish that a candidate ISO
+has been built or qualified. [GET_THE_ISO.md](../GET_THE_ISO.md) records release
+availability and links to the published image's verified package inventory.
 
 ## Candidate reconciliation — 2026-09-26
 
@@ -16,7 +18,7 @@ These observations do not assert inclusion in a rebuilt ISO:
 Selection update (2026-11-13): `securityopsctl` now records
 `thunar@4.20.10`, `securityops-guix-center@0.2.0`,
 `security-ops-installer2@0.1.0`, `heroic@2.22.1`, `steam@1.0.0.87`
-`torbrowser@16.0.1` and `guixvis@0.8.0`
+`torbrowser@16.0.1` and `guixvis@0.10.0`
 in the canonical overrides. Real package-object
 tests cover the live OS and generated Sway, XMonad+XLibre and KDE systems,
 without building images or launching applications. Installer 2 remains a
@@ -24,13 +26,15 @@ planner with Apply disabled; this does not fulfill graphical installation.
 
 | Component | Observed candidate / status |
 |---|---|
-| Linux SecurityOps | 7.3.4 pinned from cdn.kernel.org; fresh Guix archive hash and developer signature over the uncompressed tar verified. All 29 names occur in Kconfig declarations; resolved configuration/build/boot validated only by the release build gates for this revision |
+| Linux SecurityOps | 7.3.5 pinned from cdn.kernel.org; archive checksum and detached upstream signature verified. Build and boot qualification are pending |
 | Thunar | 4.20.10, selected from the pinned GNU XFCE module for live/generated systems; runtime and ISO validation follow the release build |
 | Guix Center / Installer 2 | 0.2.0 / 0.1.0; selected through local package recipes and canonical overrides; earlier isolated packaging/import checks do not validate a new image |
-| Steam | 1.0.0.87 launcher selected from `(securityops packages games)` at pinned channel `34a0099058eada895d92069f36feb2267ebfa203`; not Nonguix's 1.0.0.85; the downloaded client self-updates separately |
+| GUIX-INSTALL | 0.5.4; native Tk GUI, terminal wizard, read-only plans and guarded UEFI/ext4 installation. Signed upstream source commit `d1eb7f7bbf0dd1be2ec9cc69d490b697715ff677`; OS-local integration supplies the complete Security Ops package selection, portable release kernel, hardening, all eight pinned channels and signed build-farm configuration. Run `securityops-guix-install` for this preset. Native package and real installation qualification remain pending. |
+| Steam | 1.0.0.87 launcher selected from `(securityops packages games)` at pinned channel `3bc183e63eb41edebc6d95251d8d78199c47618c`; not Nonguix's 1.0.0.85; the downloaded client self-updates separately |
 | Heroic | 2.22.1 selected from `(nongnu packages game-client)` at pinned Nonguix `c241d19ff840dc75556f722b231760d119b6adea` |
-| Tor Browser | 16.0.1 SecurityOps recipe selected in live/generated systems; a single recipe resolves for the specification, and required tests enforce object identity, unique occurrence and default output. Runtime/privacy validation pending |
-| guixvis (repository named pacvis) | 0.8.0 selected from the OS-local GPL module; immutable source/vendor origins from channel commit `017b9e3aa09bbafca341dfba7c91ca96211e8020`, normal pinned Rust/Cargo. The channel pin advances to `34a0099058eada895d92069f36feb2267ebfa203` for the refreshed r13 image. One canonical Store build: 121 Rust tests passed, two live/cache tests ignored; help/version passed. Full runtime/ISO qualification pending; older inspected ISO contained 0.4.1 |
+| Tor Browser | 16.0.1 SecurityOps recipe selected explicitly in live/generated systems; required tests enforce object identity, unique occurrence and default output even when another channel exports the same name/version. Runtime/privacy validation pending |
+| GUIXVIS (repository named pacvis) | 0.10.0; TUI, graphical loopback web UI and native Emacs search/details/dependency graphs; both `guixvis.el` and `guixvis-graph.el` are installed. Guix fetches upstream commit `43bb9a7a9d0dcd5c400227ef734077c8e0587004` and the 234 registry crates named in its Cargo.lock. Each input has a pinned checksum. Release availability and validation status are recorded in [GET_THE_ISO.md](../GET_THE_ISO.md). |
+| Zupt / Zupt GUI | 5.2.10, matching the pinned channel version and selected through the OS recipe from signed upstream release commit `0165fbd78faf78046d49e004622820ef79061f17`; both packages share the hash-pinned source, and the GUI pins its matching CLI. Source-only, installed-CLI, OpenSSL interoperability and offscreen GUI checks remain enabled. |
 | ArtCraft suite (13 apps) | Official upstream Linux binaries repacked without modification: PhotoCraft 0.9.0, VectorCraft 0.10.0, FilmCraft 0.7.2, LightCraft 0.8.0, PdfCraft 0.8.0, EffectCraft 0.10.0, DesignCraft 0.8.0, FigCraft 0.6.0, WordCraft 0.7.0, SoundCraft 0.5.0, DeckCraft 0.7.0, CADCraft 0.7.0, GridCraft 0.7.0. Source code is MIT or Apache-2.0; ArtCraft brand assets use separate non-free terms. Selected via `securityops/settings.json` `packages.add` and OS-local `(securityops packages *craft)` recipes |
 
 The older inspected host snapshot used SecurityOps channel
@@ -380,8 +384,8 @@ in SECURITY.md.
 | evelin-bin | Post-quantum transport (ML-KEM-1024 / ML-DSA-87 / ChaCha20-Poly1305), prebuilt static-musl binaries |
 | esquema | Rootless, Guile-native container runtime — user/mount/PID/UTS/IPC/net/cgroup namespaces, `pivot_root`, cap-drop, seccomp-BPF allowlist, `NO_NEW_PRIVS` |
 | security-ops-installer | Guided black-on-cyan whiptail disk installer (`security-ops-install`): ext4/btrfs/xfs (ZFS planned/disabled), LUKS2, Sway/XMonad+XLibre/KDE, generates a mode-0600 `config.scm` + runs `guix system init` through the pinned channel time-machine |
-| zupt | Post-quantum backup compressor CLI (ML-KEM-768 + X25519 hybrid encryption, source-only build) |
-| zupt-gui | PySide6/Qt6 frontend for `.zupt` archives |
+| zupt 5.2.10 | Post-quantum backup compressor CLI (ML-KEM-768 + X25519 hybrid encryption, source-only build) |
+| zupt-gui 5.2.10 | PySide6/Qt6 frontend for `.zupt` archives |
 | turborec | Screen + audio recorder (CLI + Tk GUI) |
 | torando-gui | Loopback Tor-control GUI daemon |
 | turborecorder | FFmpeg screen/audio recorder script at `/usr/bin/turborecorder` (HW-encoder auto-detect) |
@@ -418,3 +422,69 @@ real pinned XLibre server and KDE Plasma on Wayland are selectable. See
 the explicit X11 and channel-authentication caveats.
 
 _© Cristian Cezar Moisés · contact sac@securityops.co · AGPL-3.0-or-later_
+
+## Package refresh selected for the replacement image
+
+Versions below are selected from the pinned Security Ops channel. The ISO is
+being rebuilt; the final installed manifest will be regenerated before download
+links return. OS-local Esquema and the newer Xwayland version are preserved.
+
+GNU Guix is refreshed to authenticated commit
+`6014a8bbc0a2275d2078b4a2a3a36dc7a046f02a`, providing the native LibreWolf
+160.0-1 engine used by the channel wrapper. The shared live/install selector
+resolves the reviewed channel bindings explicitly; name/version collisions
+cannot silently substitute a different provider. Version prefixes and output
+validation retain Guix semantics.
+
+| Program | Previous image | Selected version |
+|---|---|---|
+| esquema | 1.0.0 | 1.0.0 (newer OS version retained) |
+| ffmpeg | 8.1.2 | 9.0.2 |
+| fish | 4.7.1 | 4.9.3 |
+| fping | 5.3 | 5.5 |
+| ghc-xmonad-contrib | 0.18.1 | 0.18.2 |
+| google-chrome-stable | 156.0.8078.47-1 | 157.0.8103.78-1 |
+| guixvis | 0.8.0 | 0.10.0 |
+| kismet | 2025.09.R1 | 2026.10.R1 |
+| kitty | 0.48.2 | 0.50.0 |
+| lf | 41 | 42 |
+| librewolf | 159.0.1-1 | 160.0-1 |
+| lynis | 3.1.1 | 3.1.7 |
+| mako | 1.10.0 | 1.11.0 |
+| mpv | 0.41.0 | 0.42.0 |
+| mtr | 0.95 | 0.96 |
+| mullvad-vpn-desktop | 2025.8 | 2026.5 |
+| nmap | 7.991 | 7.993 |
+| radare2 | 6.2.2 | 6.2.6 |
+| ueberzugpp | 2.9.10 | 2.9.11 |
+| vlc | 3.0.23 | 3.0.24 |
+| wlr-randr | 0.4.1 | 0.5.0 |
+| xmonad | 0.18.0 | 0.18.1 |
+| xorg-server-xwayland | 24.1.15 | 24.1.15 (newer OS version retained) |
+
+Emacs 31.1 is also selected for installed systems, so the bundled GUIXVIS
+Emacs integration has its editor available. The Home profile yields to explicit
+system overrides for default outputs, preventing older user-profile binaries
+from shadowing the selected program versions.
+The Fish service uses the same selected package, including its contribution
+to the composed Home profile; a debug-only override preserves the normal shell.
+
+The OS mpv recipe retains the channel's 0.42.0 source and builds against
+FFmpeg 9.0.2. That same FFmpeg remains propagated for `libmpv.pc`'s
+`Requires.private` dependencies, keeping playback and development libraries
+consistent and avoiding the inherited FFmpeg 8.1.2 profile collision.
+Transitive entries in the system and folded Home manifests must preserve
+the selected default-output overrides. See [regression checks](REGRESSION.md).
+
+Ungoogled Chromium selects the channel's portable `ungoogled-chromium-bin`
+156.0.8078.79-1 build. The older `ungoogled-chromium` 156.0.8078.47-1
+provider is removed from the selected profiles to avoid conflicting launchers.
+Its recipe keeps the unprivileged user-namespace sandbox and adds no setuid
+sandbox helper. Browser runtime validation remains required.
+
+The selected Security Ops channel commit is
+`3bc183e63eb41edebc6d95251d8d78199c47618c`. The ArtCraft recipes also include
+its D-Bus/Zenity file-chooser fallback. Tor Browser retains version 16.0.1
+with the channel's direct ICU 78 build dependency; Zupt's password-entry
+regression test remains enabled. These runtime/build fixes do not change
+the application version numbers listed above.

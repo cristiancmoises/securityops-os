@@ -27,9 +27,41 @@ class LiveCredentialTests(unittest.TestCase):
 
     def test_greeter_dependency_waits_for_provisioning_completion(self) -> None:
         source = MODULE.read_text(encoding="utf-8")
-        self.assertIn("(let ((status (system* #$provisioner)))", source)
-        self.assertIn("(and (zero? status) #t)", source)
-        self.assertNotIn("make-forkexec-constructor", source)
+        provisioner, guard = source.split(
+            "(define* (securityops-live-credential-guard-service", 1
+        )
+        self.assertIn("(let ((status (system* #$provisioner)))", provisioner)
+        self.assertIn("(and (zero? status) #t)", provisioner)
+        # Only the long-running VT1 guard may start asynchronously.
+        self.assertNotIn("make-forkexec-constructor", provisioner)
+        self.assertIn("make-forkexec-constructor", guard)
+        config = CONFIG.read_text(encoding="utf-8")
+        self.assertIn(
+            "(extra-shepherd-requirement '(securityops-live-credential))", config
+        )
+        self.assertNotIn(
+            "(extra-shepherd-requirement '(securityops-live-credential-guard))",
+            config,
+        )
+
+    def test_vt1_guard_redraws_credential_after_console_takeover(self) -> None:
+        source = MODULE.read_text(encoding="utf-8")
+        guard = source.split(
+            "(define* (securityops-live-credential-guard-program", 1
+        )[1]
+        self.assertIn('"/dev/vcs1"', guard)
+        self.assertIn("(string-contains screen banner)", guard)
+        self.assertIn('(open "/dev/tty1" (logior O_WRONLY O_NOCTTY))', guard)
+        self.assertIn("(call-with-input-file credential-file get-line)", guard)
+        self.assertIn("(requirement '(securityops-live-credential))", guard)
+        self.assertIn("(provision '(securityops-live-credential-guard))", guard)
+        self.assertNotIn("/dev/console", guard)
+        self.assertNotIn("(use-modules (guix build utils)", guard)
+        # Provisioner and guard print the same first line the guard searches for.
+        self.assertEqual(source.count('"Security Ops OS live-console credential"'), 1)
+        self.assertEqual(source.count("#$%securityops-live-credential-banner"), 2)
+        config = CONFIG.read_text(encoding="utf-8")
+        self.assertIn("(securityops-live-credential-guard-service %live-user)", config)
 
     def test_credential_is_volatile_and_not_a_store_input(self) -> None:
         source = MODULE.read_text(encoding="utf-8")

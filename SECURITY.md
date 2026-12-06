@@ -1,6 +1,6 @@
 # Security Policy & Hardening Reference — Security Ops OS
 
-*Security Ops OS GNU/Linux distribution · custom Linux **7.3.4-SecurityOps** · declarative GNU Guix management · selectable Sway / XMonad+XLibre / KDE · guided installer*
+*Security Ops OS GNU/Linux distribution · custom Linux **7.3.5-SecurityOps** · declarative GNU Guix management · selectable Sway / XMonad+XLibre / KDE · guided installer*
 © Cristian Cezar Moisés · contact **sac@securityops.co**
 
 This document describes (1) **how to report a vulnerability**, and (2) the
@@ -46,8 +46,8 @@ version. Heroic's binary recipe sets `#:validate-runpath? #f`; its actual
 closure and launch still require validation. No recipe was changed, client
 started, credential supplied or proprietary license accepted by this selection.
 Tor Browser 16.0.1 is selected from the pinned SecurityOps channel at
-`34a0099058eada895d92069f36feb2267ebfa203`; the canonical specification
-resolves to a single recipe. The required source gates check exact package
+`3bc183e63eb41edebc6d95251d8d78199c47618c`; the canonical specification
+selects its reviewed Security Ops binding explicitly. The required source gates check exact package
 object identity, one occurrence and default output in the live OS and three
 generated systems. A negative fixture replaces Tor Browser with a distinct
 object and must be rejected. These are pinned selection checks, not a
@@ -56,7 +56,15 @@ changes must pass the same gates;
 neither browser execution, anonymity nor current vulnerability status is
 established by this repair.
 
-The OS-local guixvis recipe preserves its GPL-3.0-or-later license and the
+The selected portable Ungoogled Chromium 156.0.8078.79-1 recipe replaces the
+older source variant to avoid conflicting browser executables. Its upstream
+archive has a fixed Guix hash. The recipe disables runpath validation and
+uses a wrapper to find NSS libraries; hash checks do not qualify that runtime
+closure. The browser uses the unprivileged user-namespace sandbox, without a
+setuid helper or a `--no-sandbox` override. Actual live launch and sandbox
+enforcement still require verification before publication.
+
+The OS-local GUIXVIS 0.10.0 recipe preserves its GPL-3.0-or-later license and the
 reviewed channel build/check/install behavior, with explicit Cargo compilation
 jobs derived from Guix's build parallelism. This does not cap test-harness
 threads or aggregate memory. Both archives have immutable
@@ -193,23 +201,18 @@ lockdown / module-signature enforcement.
 ## Layer 1 — Requested kernel configuration and build guards
 
 The recipe is `linux-securityops`, using the version/hash in canonical settings
-(currently 7.3.4 in this worktree) and Nonguix's broad-driver base.
+(currently 7.3.5 in this worktree) and Nonguix's broad-driver base.
 `customize-linux` receives the
 explicit overlay; `verify-required-kconfig` requires one exact resolved entry
 per requested key, including disabled symbols, after configure and after build.
 Missing, duplicate or mismatched entries fail the build rather than being ignored.
 
-The 7.3.4 source pin is recorded through the maintainer CLI. Its fresh Guix
-download matches the official compressed SHA-256; the detached developer
-signature over the uncompressed tar was verified with an isolated public
-keyring and Greg Kroah-Hartman's kernel.org-published full fingerprint
-`647F28654894E3BD457199BE38DBBDC86092693E`. No ownertrust was added.
-This does not authenticate the full Guix environment or production owner
-authority. Hardening values and guards are unchanged, but configuration
-resolution, compilation and boot must be revalidated for 7.3.4. In
-particular, the historical 7.2.8 configure-only result below is not evidence
-for the new kernel. All 29 names occur in the 7.3.4 Kconfig declarations;
-that does not validate resolved values or dependencies.
+The Linux 7.3.5 archive SHA-256 matches the checksum published by kernel.org.
+The detached signature on the uncompressed tar verified with Greg Kroah-Hartman's
+kernel.org key, fingerprint `647F 2865 4894 E3BD 4571 99BE 38DB BDC8 6092 693E`.
+The Guix build checks the resolved hardening configuration. Compilation and
+boot validation are pending for this candidate. The historical 7.2.8 configure-only result below is not
+evidence for the new kernel.
 
 The 7.2.8 source update verified the detached developer signature over the
 uncompressed tar, using a disposable public keyring and Greg Kroah-Hartman's

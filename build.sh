@@ -66,7 +66,7 @@ exec 9>&"$inherited_lock_fd"
 if [[ "$inherited_lock_fd" != 9 ]]; then exec {inherited_lock_fd}>&-; fi
 export SECURITYOPS_ISO_LOCK_FD=9
 
-SUBSTITUTE_URLS="https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org"
+SUBSTITUTE_URLS="https://substitutes.securityops.com.br https://ci.guix.gnu.org"
 GUIX_ARGS=(repl -q -L "$PWD" -- "$PWD/securityops/build-image.scm"
            "$PWD" "${GUIX_RESOURCE_ARGS[@]}")
 

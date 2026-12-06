@@ -40,7 +40,7 @@ O `/etc/os-release` começa com:
 NAME="Security Ops OS"
 ID=securityops
 ID_LIKE=guix
-PRETTY_NAME="Security Ops OS 1.14.0"
+PRETTY_NAME="Security Ops OS 1.14.1"
 ```
 
 Ele também registra `SECURITYOPS_SYSTEM_MANAGER="GNU Guix"` e

@@ -18,14 +18,16 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-BOOTSTRAP = ('securityops/source-selection.scm',
+BOOTSTRAP = ('config.scm', 'securityops/source-selection.scm',
              'tools/validation/securityops-validate', 'tools/validation/source-check.scm',
              'tools/validation/test-worker.py')
 SCRIPTS = ('build.sh', 'make-iso.sh', 'securityops/installer/gen-config.sh',
            'securityops/installer/private-state.sh', 'securityops/installer/security-ops-install')
 MODULES = ('(securityops settings)', '(securityops hardening)',
            '(securityops kernel-config)', '(securityops source-selection)',
-           '(securityops services live-credentials)', '(securityops cells base)')
+           '(securityops services live-credentials)',
+           '(securityops package-selection)',
+           '(securityops sessions)', '(securityops home)')
 
 
 class Blocked(Exception):
@@ -498,6 +500,7 @@ def main(root, args):
         state = root/'.dsh/state'
         if state.parent.is_symlink():
             raise Blocked('STATE_ALIAS')
+        state.parent.mkdir(mode=0o700, exist_ok=True)
         private_dir(state)
         receipt = Path(tempfile.mkdtemp(prefix='validation-',dir=state))
         system = Path('/run/current-system/profile').resolve(strict=True)

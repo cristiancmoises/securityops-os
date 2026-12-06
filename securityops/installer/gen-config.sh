@@ -45,6 +45,29 @@ else
   CRYPTMODS=''
 fi
 
+# The ESP serial is interpolated into Scheme: accept only blkid's FAT form.
+[[ "${A[efi-uuid]:-}" =~ ^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$ ]] || {
+  printf 'gen-config.sh: invalid EFI partition UUID: %s\n' "${A[efi-uuid]:-}" >&2
+  exit 2
+}
+
+# --windows-chainload yes: the ESP is shared with an existing Windows install
+# (install-alongside mode).  Add a GRUB entry handing over to Windows Boot
+# Manager on that same partition; the firmware's own boot menu still works too.
+case "${A[windows-chainload]:-no}" in
+  yes)
+    MENU="(menu-entries
+                (list (menu-entry
+                       (label \"Windows\")
+                       (device (uuid \"${A[efi-uuid]}\" 'fat32))
+                       (chain-loader \"/EFI/Microsoft/Boot/bootmgfw.efi\"))))" ;;
+  no) MENU="" ;;
+  *)
+    printf 'gen-config.sh: unsupported --windows-chainload value: %s\n' \
+      "${A[windows-chainload]}" >&2
+    exit 2 ;;
+esac
+
 # Desktop package and service fragments.  The XMonad choice is inseparable from
 # the real XLibre server: GDM's X server configuration is replaced explicitly,
 # so an unavailable XLibre module makes evaluation fail instead of falling back
@@ -88,7 +111,7 @@ esac
 # Uses wezterm (the default terminal) + wofi.  XMonad uses its compiled default
 # with xterm/dmenu; KDE manages its own state.  Neither needs a skeleton.
 if [ "${A[desktop]}" = sway ]; then
-  SKELETONS="(skeletons (cons (list \".config/sway/config\" (plain-file \"sway-config\" \"set \$mod Mod4\\nset \$term wezterm\\nset \$menu wofi --show drun\\noutput * bg #000000 solid_color\\ndefault_border pixel 2\\nexec mako\\nbar { swaybar_command waybar }\\nbindsym \$mod+Return exec \$term\\nbindsym \$mod+d exec \$menu\\nbindsym \$mod+e exec librewolf\\nbindsym \$mod+q kill\\nbindsym \$mod+Shift+c reload\\nbindsym \$mod+Shift+e exec swaymsg exit\\n\")) (default-skeletons)))"
+  SKELETONS="(skeletons (cons (list \".config/sway/config\" (plain-file \"sway-config\" \"set \$mod Mod4\\nset \$term wezterm\\nset \$menu wofi --show drun\\noutput * bg #000000 solid_color\\ndefault_border pixel 2\\nexec mako\\nbar {\\n  swaybar_command waybar\\n}\\nbindsym \$mod+Return exec \$term\\nbindsym \$mod+d exec \$menu\\nbindsym \$mod+e exec librewolf\\nbindsym \$mod+q kill\\nbindsym \$mod+Shift+c reload\\nbindsym \$mod+Shift+e exec swaymsg exit\\n\")) (default-skeletons)))"
 else
   SKELETONS=""
 fi
@@ -103,9 +126,9 @@ cat > "${OUT}.tmpl" <<'SCHEME'
 ;;; © Cristian Cezar Moisés · sac@securityops.co · AGPL-3.0-or-later
 ;;; Declarative: keep this file. To rebuild the system after edits, run:
 ;;;   sudo guix time-machine -C /etc/guix/channels.scm \
-;;;     --substitute-urls='https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org' --fallback -- \
+;;;     --substitute-urls='https://substitutes.securityops.com.br https://ci.guix.gnu.org' --fallback -- \
 ;;;     system reconfigure -L /etc/securityops/src \
-;;;     --substitute-urls='https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org' --fallback \
+;;;     --substitute-urls='https://substitutes.securityops.com.br https://ci.guix.gnu.org' --fallback \
 ;;;     /etc/config.scm
 ;;; The pinned time-machine supplies Nonguix/small-guix modules; -L supplies the
 ;;; local (securityops …) modules copied to the target by the installer.
@@ -114,9 +137,11 @@ cat > "${OUT}.tmpl" <<'SCHEME'
              (srfi srfi-1)
              (securityops branding)        ; OS identity + branded uname
              (securityops bootloader)      ; branded installed UEFI identity
+             (securityops installer account-specifications)
              (securityops kernel)          ; configurable hardened kernel
              (securityops hardening)       ; same runtime guards as live media
              (securityops settings)        ; maintainer package overrides
+             (securityops package-selection) ; same providers as the live image
              @@DESKTOP_MODULES@@
              (nongnu packages linux)       ; linux-firmware
              (nongnu system linux-initrd)  ; early Intel/AMD CPU microcode
@@ -148,7 +173,6 @@ cat > "${OUT}.tmpl" <<'SCHEME'
    (home-directory "/root")))
 
 (define %securityops-substitute-url "https://substitutes.securityops.com.br")
-(define %securityops-farm-substitute-url "https://substitutes.securityops.co")
 (define %ci-substitute-url "https://ci.guix.gnu.org")
 (define %securityops-substitute-key
   (plain-file "substitutes.securityops.com.br.pub"
@@ -179,7 +203,7 @@ cat > "${OUT}.tmpl" <<'SCHEME'
      ;; Replace the base Coreutils output by package/output key, avoiding a
      ;; profile collision while carrying the same identity as the live image.
      (list securityops-coreutils)
-     (specifications->packages %package-additions)
+     (securityops-specifications->packages %package-additions)
      (list @@DESKTOP_PKGS@@
            keepassxc gnupg firejail nmap wireshark tcpdump tor torsocks
            openssh wireguard-tools openvpn nftables
@@ -217,7 +241,8 @@ cat > "${OUT}.tmpl" <<'SCHEME'
   (bootloader (bootloader-configuration
                (bootloader securityops-grub-efi-bootloader)
                (targets (list "/boot/efi"))
-               (keyboard-layout %kbd)))
+               (keyboard-layout %kbd)
+               @@MENU@@))
   @@MAPPED@@
   (file-systems
    (cons* @@ROOTFS@@
@@ -246,7 +271,8 @@ cat > "${OUT}.tmpl" <<'SCHEME'
 
   (services
    (append
-    (list ;; Preserve the audited release pins as the installed system-wide
+    (list (service installer-account-service-type this-operating-system)
+          ;; Preserve the audited release pins as the installed system-wide
           ;; `guix pull' default.  The installer copies this source tree before
           ;; evaluating the generated configuration.
           (extra-special-file "/etc/guix/channels.scm"
@@ -298,7 +324,6 @@ table inet filter {
          (inherit config)
          (substitute-urls
           (list %securityops-substitute-url
-                %securityops-farm-substitute-url
                 %ci-substitute-url))
          (authorized-keys
           (list %securityops-substitute-key %ci-substitute-key)))))))
@@ -330,12 +355,13 @@ guile -c '
         (cons "SKELETONS" (list-ref (command-line) 16))
         (cons "DESKTOP" (list-ref (command-line) 17))
         (cons "DESKTOP_MODULES" (list-ref (command-line) 18))
-        (cons "DESKTOP_SERVICES" (list-ref (command-line) 19))))
+        (cons "DESKTOP_SERVICES" (list-ref (command-line) 19))
+        (cons "MENU" (list-ref (command-line) 20))))
 (call-with-output-file (cadr (command-line)) (lambda (p) (display t p)))
 ' "$OUT" "$HOST_E" "${A[locale]}" "${A[tz]}" "${A[keymap]}" "$XKB" \
   "$MKMODS" "$CRYPTMODS" "$MAPPED" "$ROOTFS" "${A[efi-uuid]}" \
   "$USER_E" "$FULLNAME_E" "$DESKTOP_PKGS" "$LOCALE_SRC" "$SKELETONS" \
-  "${A[desktop]}" "$DESKTOP_MODULES" "$DESKTOP_SERVICES"
+  "${A[desktop]}" "$DESKTOP_MODULES" "$DESKTOP_SERVICES" "$MENU"
 chmod 600 "$OUT"
 rm -f "${OUT}.tmpl"
 echo "wrote $OUT"

@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "release": {
-    "version": "1.14.0",
-    "build_revision": "r13",
+    "version": "1.14.1",
+    "build_revision": "r14",
     "desktop_label": "sway"
   },
   "kernel": {
-    "version": "7.3.4",
-    "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.4.tar.xz",
-    "nix_base32": "07zx81c5n6bzj29b1di3m9fbba4l96m1mds0y0grk3jy57w6s6xi",
-    "sha256": "b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f"
+    "version": "7.3.5",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.5.tar.xz",
+    "nix_base32": "1409kzrpxs9baxffajhbaczdfygawk2ynqv8wndpn2sgsn1kyacg",
+    "sha256": "8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990"
   },
   "packages": {
     "add": [
@@ -18,24 +18,51 @@
       "deckcraft@0.7.0",
       "designcraft@0.8.0",
       "effectcraft@0.10.0",
+      "emacs@31.1",
+      "ffmpeg@9.0.2",
       "figcraft@0.6.0",
       "filmcraft@0.7.2",
+      "fish@4.9.3",
+      "fping@5.5",
+      "ghc-xmonad-contrib@0.18.2",
+      "google-chrome-stable@157.0.8103.78-1",
       "gridcraft@0.7.0",
-      "guixvis@0.8.0",
+      "guix-install@0.5.4",
+      "guixvis@0.10.0",
       "heroic@2.22.1",
+      "kismet@2026.10.R1",
+      "kitty@0.50.0",
+      "lf@42",
+      "librewolf@160.0-1",
       "lightcraft@0.8.0",
+      "lynis@3.1.7",
+      "mako@1.11.0",
       "maltego@4.14.0",
       "mirim@1.1.1",
+      "mpv@0.42.0",
+      "mtr@0.96",
+      "mullvad-vpn-desktop@2026.5",
+      "nmap@7.993",
       "pdfcraft@0.8.0",
       "photocraft@0.9.0",
+      "radare2@6.2.6",
       "security-ops-installer2@0.1.0",
       "securityops-guix-center@0.2.0",
       "soundcraft@0.5.0",
       "thunar@4.20.10",
       "torbrowser@16.0.1",
+      "ueberzugpp@2.9.11",
+      "ungoogled-chromium-bin@156.0.8078.79-1",
       "vectorcraft@0.10.0",
-      "wordcraft@0.7.0"
+      "vlc@3.0.24",
+      "wlr-randr@0.5.0",
+      "wordcraft@0.7.0",
+      "xmonad@0.18.1",
+      "zupt-gui@5.2.10",
+      "zupt@5.2.10"
     ],
-    "remove": []
+    "remove": [
+      "ungoogled-chromium"
+    ]
   }
 }

@@ -36,6 +36,6 @@
        (apply run-guix
               (append '("system" "image") resources
                       (list "-t" "iso9660" "--label=SECURITY_OPS_LIVE"
-                            "--substitute-urls=https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org"
+                            "--substitute-urls=https://substitutes.securityops.com.br https://ci.guix.gnu.org"
                             "--fallback" (string-append root "/config.scm")))))))
   (_ (error "invalid image-build arguments")))

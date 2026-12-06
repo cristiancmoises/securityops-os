@@ -45,6 +45,6 @@ also has more attack surface than the default Sway session. XWayland retains
 X11 semantics among XWayland clients even under Sway or KDE.
 
 The XLibre server now ships inside the securityops channel, which is pinned to
-commit `34a0099058eada895d92069f36feb2267ebfa203` with its published channel
+commit `3bc183e63eb41edebc6d95251d8d78199c47618c` with its published channel
 introduction; the separate guix-xlibre channel is retired. The earlier
 deterministic-integrity-only pin (Phase 29) no longer applies.

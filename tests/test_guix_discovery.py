@@ -1,5 +1,5 @@
 # CodeMark v1 project=4c63e0fe-589c-4944-8449-97e211a38b72 file=12ae00d5b0cf56b2bbaca30d62efd8f4 owner="Cristian Cezar Mois\u00e9s"
-"""Discovery boundary regression; dispatch is intercepted, not an OS build."""
+"""Exercise discovery and dispatch without building or installing an OS."""
 import os
 from pathlib import Path
 import shutil
@@ -13,8 +13,9 @@ from test_securityopsctl import CTL
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "securityops/validate-full.scm"
 IMAGE_ENTRY = ROOT / "securityops/build-image.scm"
+INSTALL_ENTRY = ROOT / "securityops/installer/system-init.scm"
 CHECK = ROOT / "tests/full-validation-check.scm"
-CACHE = "--substitute-urls=https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org"
+CACHE = "--substitute-urls=https://substitutes.securityops.com.br https://ci.guix.gnu.org"
 
 
 class GuixDiscoveryTests(unittest.TestCase):
@@ -58,13 +59,13 @@ class GuixDiscoveryTests(unittest.TestCase):
             ["system", "build", "--dry-run", CACHE, "--fallback", str(self.installer)],
         ]
 
-    def run_entry(self, command, *, mode="normal", root=None, entry=ENTRY):
+    def run_entry(self, command, *, mode="normal", root=None, entry=ENTRY, repl_options=()):
         self.assertTrue(entry.is_file(), "required discovery boundary is absent")
         guix = shutil.which("guix")
         self.assertIsNotNone(guix, "Guix is required, not a passing skip")
         selected = str(root or self.root)
         result = subprocess.run(
-            [guix, "repl", "-q", "-L", selected, "--", str(CHECK), mode,
+            [guix, "repl", "-q", "-L", selected, *repl_options, "--", str(CHECK), mode,
              str(entry), selected, *command], env=self.env, cwd=self.base,
             timeout=60, check=False, capture_output=True, text=True)
         self.assertNotIn("CACHE_SENTINEL_LOADED", result.stdout + result.stderr)
@@ -146,6 +147,76 @@ class GuixDiscoveryTests(unittest.TestCase):
         self.assertIn("PACKAGES_AND_IMPORTS_CHECKED_BEFORE_OS", result.stdout)
         self.assertNotIn("CACHE_SENTINEL_LOADED", result.stdout + result.stderr)
         self.assertFalse(list((self.root / "out").glob("*.iso")))
+
+    def run_real_system_init(self, *, legacy=False):
+        guix = shutil.which("guix")
+        self.assertIsNotNone(guix, "Guix is required, not a passing skip")
+        tests = self.root / "tests"
+        tests.mkdir()
+        (tests / "discovery-sentinel.scm").write_text('''
+          (display "TEST_SENTINEL_EXECUTED\\n")
+          (force-output)
+          (error "sentinel deliberately has no module")
+        ''')
+        self.installer.write_text('''
+          (use-modules (gnu packages) (guix packages) (securityops explicit))
+          (unless (= value 42) (error "explicit import lost"))
+          (for-each (lambda (name)
+                      (unless (string=? name (package-name (specification->package name)))
+                        (error "package resolution failed")))
+                    '("discovery-fixture" "hello"))
+          (display "INSTALL_PACKAGES_AND_IMPORTS_CHECKED\\n")
+          (force-output)
+          (primitive-exit 78)
+        ''')
+        target = self.base / "target"
+        target.mkdir()
+        if legacy:
+            command = ["system", "init", "-L", str(self.root), CACHE, "--fallback"]
+        else:
+            self.assertTrue(INSTALL_ENTRY.is_file(), "installer discovery boundary is absent")
+            command = ["repl", "-q", "-L", str(self.root), "--", str(INSTALL_ENTRY),
+                       str(self.root), CACHE.removeprefix("--substitute-urls=")]
+        result = subprocess.run(
+            [guix, *command, str(self.installer), str(target)], cwd=self.base,
+            env={**self.env, "GUIX_DAEMON_SOCKET": str(self.base / "absent.socket")},
+            timeout=60, check=False, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 78, result.stdout + result.stderr)
+        self.assertIn("INSTALL_PACKAGES_AND_IMPORTS_CHECKED", result.stdout)
+        self.assertEqual(list(target.iterdir()), [])
+        return result.stdout + result.stderr
+
+    def test_legacy_system_init_executes_unrelated_test_script(self):
+        self.assertIn("TEST_SENTINEL_EXECUTED", self.run_real_system_init(legacy=True))
+
+    def test_installer_resolves_packages_and_imports_without_executing_test_scripts(self):
+        output = self.run_real_system_init()
+        self.assertNotIn("TEST_SENTINEL_EXECUTED", output)
+        self.assertNotIn("CACHE_SENTINEL_LOADED", output)
+
+    def test_installer_rejects_duplicate_root_and_unexpected_discovery_path(self):
+        command = [CACHE.removeprefix("--substitute-urls="), str(self.installer),
+                   str(self.base / "target")]
+        for mode, options, diagnostic in (
+            ("normal", ("-L", str(self.root)), "invalid system-init paths"),
+            ("unexpected-path", (), "unexpected system-init discovery path"),
+        ):
+            with self.subTest(mode=mode, options=options):
+                result = self.run_entry(command, entry=INSTALL_ENTRY, mode=mode,
+                                        repl_options=options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn("DISPATCH_CHECKED", result.stdout)
+
+    def test_installer_rejects_option_like_config_and_target(self):
+        target = str(self.base / "target")
+        substitutes = CACHE.removeprefix("--substitute-urls=")
+        for config, destination in (("--dry-run", target), (str(self.installer), "--help")):
+            with self.subTest(config=config, target=destination):
+                result = self.run_entry([substitutes, config, destination], entry=INSTALL_ENTRY)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid system-init paths", result.stderr)
+                self.assertNotIn("DISPATCH_CHECKED", result.stdout)
 
     def test_cli_routes_all_three_fixed_operations_through_discovery_boundary(self):
         commands = CTL.full_validation_commands(CTL.REPOSITORY, "/bin/guix", self.installer)

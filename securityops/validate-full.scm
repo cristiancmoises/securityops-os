@@ -7,7 +7,7 @@
              (ice-9 match) (srfi srfi-1))
 
 (define %validation-substitutes
-  "--substitute-urls=https://substitutes.securityops.com.br https://substitutes.securityops.co https://ci.guix.gnu.org")
+  "--substitute-urls=https://substitutes.securityops.com.br https://ci.guix.gnu.org")
 
 (define (canonical-directory? path)
   (and (string-prefix? "/" path)

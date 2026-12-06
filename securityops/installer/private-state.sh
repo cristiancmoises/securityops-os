@@ -25,27 +25,41 @@ securityops_trusted_setuid_sudo() {
 
 securityops_verify_flock_supervisor() {
     local lock_file=${1:-} trusted_flock=${2:-} trusted_python=${3:-}
-    local parent_pid=${4:-$PPID} parent_executable lock_identity
+    local parent_pid=${4:-$PPID} parent_executable
 
     [[ "$parent_pid" =~ ^[1-9][0-9]*$ ]] || return 1
     parent_executable=$(/run/current-system/profile/bin/readlink -f -- \
         "/proc/$parent_pid/exe" 2>/dev/null) || return 1
     [[ "$parent_executable" == "$trusted_flock" ]] || return 1
     [[ -f "$lock_file" && ! -L "$lock_file" ]] || return 1
-    lock_identity=$("$trusted_python" -I -S -c '
+    # Bind the marker to the *direct* supervisor's own open-file description:
+    # one of its descriptors must name this exact root-private lock (same
+    # st_dev/st_ino through the same mount) and that descriptor's fdinfo must
+    # list a write flock owned by the supervisor.  Mere contention from a
+    # different installer cannot be misused as authorization.  Do not compare
+    # stat(2) with the device in /proc/locks: on the live ISO's overlay root the
+    # kernel reports the backing upper filesystem there, not the overlay device.
+    "$trusted_python" -I -S -c '
 import os, sys
-metadata = os.stat(sys.argv[1], follow_symlinks=False)
-print(f"{os.major(metadata.st_dev):02x}:{os.minor(metadata.st_dev):02x}:{metadata.st_ino}")
-' "$lock_file") || return 1
-    # /proc/locks identifies a BSD flock by owning PID and filesystem
-    # major:minor:inode.  Requiring all fields binds the marker to the *direct*
-    # supervisor holding this exact root-private lock.  Mere contention from a
-    # different installer cannot be misused as authorization.
-    awk -v owner="$parent_pid" -v identity="$lock_identity" '
-        $2 == "FLOCK" && $3 == "ADVISORY" && $4 == "WRITE" &&
-        $5 == owner && $6 == identity { found = 1 }
-        END { exit(found ? 0 : 1) }
-    ' /proc/locks
+lock_file, owner = sys.argv[1], sys.argv[2]
+target = os.stat(lock_file, follow_symlinks=False)
+for name in os.listdir(f"/proc/{owner}/fd"):
+    try:
+        held = os.stat(f"/proc/{owner}/fd/{name}")
+        with open(f"/proc/{owner}/fdinfo/{name}", encoding="ascii") as info:
+            lines = info.read().splitlines()
+    except (OSError, UnicodeError):
+        continue
+    if (held.st_dev, held.st_ino) != (target.st_dev, target.st_ino):
+        continue
+    for line in lines:
+        # "lock:\t1: FLOCK  ADVISORY  WRITE <pid> <dev:ino> 0 EOF"
+        fields = line.split()
+        if fields[:1] == ["lock:"] and \
+           fields[2:6] == ["FLOCK", "ADVISORY", "WRITE", owner]:
+            sys.exit(0)
+sys.exit(1)
+' "$lock_file" "$parent_pid" 2>/dev/null
 }
 
 securityops_resolve_store_path() {
@@ -116,7 +130,7 @@ securityops_resolve_store_path() {
 }
 
 securityops_private_directory() {
-    local directory=${1:-} metadata expected
+    local directory=${1:-} metadata expected effective_gid
 
     [[ "$directory" == /* && "$directory" != / ]] || {
         echo "private-state: runtime directory must be an absolute non-root path" >&2
@@ -136,7 +150,8 @@ securityops_private_directory() {
         return 1
     }
     metadata=$(stat -c '%u:%g:%a' -- "$directory") || return 1
-    expected="${EUID}:${EGID}:700"
+    effective_gid=$(/run/current-system/profile/bin/id -g) || return 1
+    expected="${EUID}:${effective_gid}:700"
     [[ "$metadata" == "$expected" ]] || {
         echo "private-state: unsafe runtime directory metadata: $metadata (expected $expected)" >&2
         return 1
@@ -144,7 +159,7 @@ securityops_private_directory() {
 }
 
 securityops_private_tempfile() {
-    local directory=${1:-} prefix=${2:-} path metadata
+    local directory=${1:-} prefix=${2:-} path metadata effective_gid
 
     securityops_private_directory "$directory" || return 1
     [[ "$prefix" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || {
@@ -152,6 +167,7 @@ securityops_private_tempfile() {
         return 1
     }
 
+    effective_gid=$(/run/current-system/profile/bin/id -g) || return 1
     path=$(umask 077; mktemp -- "$directory/$prefix.XXXXXX") || return 1
     if [[ -L "$path" || ! -f "$path" ]]; then
         rm -f -- "$path"
@@ -162,7 +178,7 @@ securityops_private_tempfile() {
         rm -f -- "$path"
         return 1
     }
-    if [[ "$metadata" != "${EUID}:${EGID}:600" ]]; then
+    if [[ "$metadata" != "${EUID}:${effective_gid}:600" ]]; then
         rm -f -- "$path"
         echo "private-state: unsafe private-file metadata: $metadata" >&2
         return 1
@@ -308,4 +324,121 @@ securityops_same_disk_identity() {
        "$current_diskseq" == "$original_diskseq" &&
        "$current_wwn" == "$original_wwn" &&
        "$current_serial" == "$original_serial" ]]
+}
+
+# ---------------------------------------------------------------------------
+# Install-alongside-Windows helpers.  Pure: they read only arguments/stdin.
+# ---------------------------------------------------------------------------
+
+securityops_human_mib() {
+    awk -v m="${1:-0}" 'BEGIN {
+        if (m >= 1048576)   printf "%.1f TiB\n", m / 1048576;
+        else if (m >= 1024) printf "%.1f GiB\n", m / 1024;
+        else                printf "%d MiB\n", m }'
+}
+
+# stdin: `parted -m -s DISK unit MiB print free'.  Prints "START END SIZE"
+# (whole MiB) of the largest unallocated region.  parted rounds boundaries for
+# display, so a region can appear to begin exactly where a neighbour ends: keep
+# a 1 MiB guard on both sides so mkpart can never overlap an existing partition.
+securityops_largest_free_region() {
+    awk -F: '
+        $5 ~ /^free;?$/ {
+            s = $2; e = $3; sub(/MiB$/, "", s); sub(/MiB$/, "", e)
+            s = ((s == int(s)) ? s : int(s) + 1) + 1; e = int(e) - 1
+            if (e - s > best) { best = e - s; bs = s; be = e }
+        }
+        END { if (best >= 1) printf "%d %d %d\n", bs, be, best }'
+}
+
+# Value of KEY="..." in one `lsblk -P' line (lsblk escapes embedded quotes).
+securityops_lsblk_field() {
+    local line=${1-} key=${2:-} rest
+    case "$line" in
+        "$key=\""*) rest=${line#"$key=\""} ;;
+        *" $key=\""*) rest=${line#*" $key=\""} ;;
+        *) return 0 ;;
+    esac
+    printf '%s\n' "${rest%%\"*}"
+}
+
+# stdin: `lsblk -nP -p -o NAME,TYPE,FSTYPE,PARTTYPE DISK'.  Prints tags:
+# windows (NTFS/BitLocker/Microsoft Reserved), bitlocker, esp, linux.
+securityops_disk_tags() {
+    local line fstype parttype windows='' bitlocker='' esp='' linux=''
+    local -a tags=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        fstype=$(securityops_lsblk_field "$line" FSTYPE)
+        parttype=$(securityops_lsblk_field "$line" PARTTYPE)
+        parttype=${parttype,,}
+        case "$fstype" in
+            ntfs) windows=1 ;;
+            BitLocker|bitlocker) windows=1; bitlocker=1 ;;
+            ext4|ext3|btrfs|xfs|crypto_LUKS|swap) linux=1 ;;
+        esac
+        [ "$parttype" != e3c9e316-0b5c-4db8-817d-f92df00215ae ] || windows=1
+        [ "$parttype" != c12a7328-f81f-11d2-ba4b-00a0c93ec93b ] || esp=1
+    done
+    [ -z "$windows" ] || tags+=(windows)
+    [ -z "$bitlocker" ] || tags+=(bitlocker)
+    [ -z "$esp" ] || tags+=(esp)
+    [ -z "$linux" ] || tags+=(linux)
+    printf '%s\n' "${tags[*]}"
+}
+
+# stdin: as above.  Prints the node of the single EFI System Partition; fails
+# when there is none or more than one (ambiguous boot target).
+securityops_find_esp() {
+    local line parttype found='' count=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ "$(securityops_lsblk_field "$line" TYPE)" = part ] || continue
+        parttype=$(securityops_lsblk_field "$line" PARTTYPE)
+        [ "${parttype,,}" = c12a7328-f81f-11d2-ba4b-00a0c93ec93b ] || continue
+        found=$(securityops_lsblk_field "$line" NAME)
+        count=$((count + 1))
+    done
+    [ "$count" -eq 1 ] && [[ "$found" == /dev/* ]] || return 1
+    printf '%s\n' "$found"
+}
+
+securityops_valid_fat_uuid() {
+    [[ "${1:-}" =~ ^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$ ]]
+}
+
+# BEFORE/AFTER: newline-separated partition snapshots, one line per partition:
+#   NODE START_BYTES SIZE_BYTES PARTTYPE PARTUUID
+# Succeeds and prints the new line only when every BEFORE line is present in
+# AFTER byte-for-byte (no existing partition moved, resized, retyped or
+# renumbered) and AFTER adds exactly one Linux-filesystem partition of at least
+# 60 GiB lying entirely inside [REGION_START, REGION_END) bytes.
+securityops_alongside_new_partition() {
+    local before=${1-} after=${2-} region_start=${3:-} region_end=${4:-}
+    local linux_type=0fc63daf-8483-4772-8e79-3d69d8477de4
+    local line added='' added_count=0 before_count=0 after_count=0
+    local node start size ptype partuuid extra
+
+    [[ "$region_start" =~ ^[0-9]+$ && "$region_end" =~ ^[0-9]+$ ]] || return 1
+    (( region_start < region_end )) || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        before_count=$((before_count + 1))
+        grep -Fxq -- "$line" <<<"$after" || return 1
+    done <<<"$before"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        after_count=$((after_count + 1))
+        if ! grep -Fxq -- "$line" <<<"$before"; then
+            added=$line
+            added_count=$((added_count + 1))
+        fi
+    done <<<"$after"
+    (( added_count == 1 && after_count == before_count + 1 )) || return 1
+    read -r node start size ptype partuuid extra <<<"$added"
+    [[ -z "$extra" && "$node" == /dev/* && -n "$partuuid" &&
+       "$start" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]] || return 1
+    [ "${ptype,,}" = "$linux_type" ] || return 1
+    (( start >= region_start && start + size <= region_end )) || return 1
+    (( size >= 60 * 1024 * 1024 * 1024 )) || return 1
+    printf '%s\n' "$added"
 }

@@ -45,6 +45,6 @@ KDE também amplia a superfície em relação ao Sway padrão. XWayland preserva
 semântica X11 entre seus clientes mesmo dentro de Sway ou KDE.
 
 O servidor XLibre agora vem dentro do canal securityops, fixado no commit
-`34a0099058eada895d92069f36feb2267ebfa203` com sua introdução publicada; o
+`3bc183e63eb41edebc6d95251d8d78199c47618c` com sua introdução publicada; o
 canal separado guix-xlibre foi aposentado. O pin anterior de apenas
 integridade determinística (Fase 29) não se aplica mais.

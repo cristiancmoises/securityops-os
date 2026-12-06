@@ -72,6 +72,7 @@
  (securityops kernel)              ; linux-securityops
  (securityops hardening)           ; shared live/installed runtime policy
  (securityops settings)            ; maintainer-controlled kernel/packages
+ (securityops package-selection)   ; deterministic reviewed channel providers
  (securityops source-selection)    ; shared image/evaluator source boundary
  (securityops sessions)            ; three-session greetd chooser
  (securityops services live-credentials) ; per-boot local-console identity
@@ -126,7 +127,6 @@
 (define %kbd (keyboard-layout "br" "abnt2"))   ; the maintainer's layout; change freely
 (define %wallpaper (local-file "assets/sec.png"))    ; the SecurityOps logo
 (define %securityops-substitute-url "https://substitutes.securityops.com.br")
-(define %securityops-farm-substitute-url "https://substitutes.securityops.co")
 (define %ci-substitute-url "https://ci.guix.gnu.org")
 (define %securityops-substitute-key
   (local-file "substitutes.securityops.com.br.pub"))
@@ -223,10 +223,9 @@
         zupt zupt-gui))
 
 (define %installer-packages
-  ;; The guided disk installer + the CLI tools it drives.  parted / the mkfs.*
-  ;; family / util-linux already come in via %fs-packages; here we add the two
-  ;; still-missing pieces: whiptail (newt) for the TUI and cryptsetup for LUKS.
-  (list security-ops-installer newt cryptsetup))
+  ;; The installer lists cities under the live profile's share/zoneinfo.
+  ;; parted, mkfs and util-linux come from %fs-packages.
+  (list security-ops-installer newt cryptsetup tzdata))
 
 (define %sysutil-packages
   (list util-linux pciutils usbutils dmidecode hwinfo hdparm nvme-cli ncurses
@@ -290,7 +289,7 @@
      (list securityops-coreutils)
      ;; User additions come first so an explicit version/output wins over the
      ;; same default-output package in a curated/base list.
-     (specifications->packages %package-additions)
+     (securityops-specifications->packages %package-additions)
      %desktop-packages %terminal-packages
      %editor-packages %browser-packages %fs-packages %security-packages
      %installer-packages
@@ -446,8 +445,11 @@ SafeLogging 1
    ;; every password change fails, which in turn blocks greetd.  Declare it.
    (simple-service 'securityops-chpasswd-pam pam-root-service-type
                    (list (unix-pam-service "chpasswd")))
+   ;; A GPU driver taking over the boot framebuffer wipes VT1 after the
+   ;; provisioner writes it; the guard redraws the credential when missing.
    (simple-service 'securityops-live-credential shepherd-root-service-type
-     (list (securityops-live-credential-service %live-user)))
+     (list (securityops-live-credential-service %live-user)
+           (securityops-live-credential-guard-service %live-user)))
    (service greetd-service-type %greetd-config)
 
    ;; Reserve VT1 as the trusted, persistent one-boot credential display.
@@ -527,18 +529,25 @@ SafeLogging 1
        (filter (lambda (tty+font)
                  (not (string=? "tty1" (car tty+font))))
                fonts))
-     ;; Ordered, explicit cache policy: Security Ops mirrors first (com.br,
-     ;; then the .co build-farm publication, same signing key), then GNU Guix
+     ;; Ordered, explicit cache policy: Security Ops (com.br), then GNU Guix
      ;; CI. No other default substitute is inherited; misses build from source.
      (guix-service-type config =>
        (guix-configuration
         (inherit config)
         (substitute-urls
          (list %securityops-substitute-url
-               %securityops-farm-substitute-url
                %ci-substitute-url))
         (authorized-keys
-         (list %securityops-substitute-key %ci-substitute-key))))
+         (list %securityops-substitute-key %ci-substitute-key))
+        ;; The live store is an overlay over the read-only image, and the
+        ;; installer's copy-on-write store is an overlay over that.  Hard-
+        ;; linking into a lower-layer /gnu/store/.links entry forces a full
+        ;; copy-up of it, and overlayfs may fail that link(2) with EINTR,
+        ;; which aborts `guix system init'.  `guix system init' still
+        ;; deduplicates the installed store on the target file system.
+        (extra-options
+         (cons "--disable-deduplication"
+               (guix-configuration-extra-options config)))))
      (sysctl-service-type config =>
        (sysctl-configuration
         (inherit config)

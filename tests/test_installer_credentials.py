@@ -266,6 +266,43 @@ class InstallerCredentialTests(unittest.TestCase):
         self.assertNotIn('"$(dirname "$0")/gen-config.sh"', installer)
         self.assertIn('"$CONFIG_GENERATOR"', installer)
 
+    def test_private_runtime_uses_effective_gid(self) -> None:
+        gid = os.getegid()
+        for inherited_gid in (None, str(gid + 1)):
+            with (
+                self.subTest(inherited_gid=inherited_gid),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                runtime = Path(temporary) / "runtime"
+                environment = os.environ.copy()
+                environment.pop("EGID", None)
+                if inherited_gid is not None:
+                    environment["EGID"] = inherited_gid
+                result = subprocess.run(
+                    [
+                        BASH,
+                        "-p",
+                        "-euc",
+                        'source "$1"; securityops_private_tempfile "$2" install-log',
+                        "private-state-test",
+                        str(PRIVATE_STATE),
+                        str(runtime),
+                    ],
+                    env=environment,
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                logfile = Path(result.stdout.strip())
+                self.assertEqual(logfile.parent, runtime)
+                for path, mode in ((runtime, 0o700), (logfile, 0o600)):
+                    metadata = path.stat()
+                    self.assertEqual(metadata.st_uid, os.geteuid())
+                    self.assertEqual(metadata.st_gid, gid)
+                    self.assertEqual(metadata.st_mode & 0o7777, mode)
+
     def test_runtime_directory_rejects_precreated_symlink(self) -> None:
         with tempfile.TemporaryDirectory(prefix="securityops-runtime-test-") as temporary:
             root = Path(temporary)
@@ -296,7 +333,9 @@ class InstallerCredentialTests(unittest.TestCase):
     def test_runtime_directory_rejects_permissive_existing_directory(self) -> None:
         with tempfile.TemporaryDirectory(prefix="securityops-runtime-test-") as temporary:
             runtime = Path(temporary) / "runtime"
-            runtime.mkdir(mode=0o755)
+            runtime.mkdir()
+            runtime.chmod(0o755)
+            self.assertEqual(runtime.stat().st_mode & 0o7777, 0o755)
             result = subprocess.run(
                 [
                     "bash",
@@ -512,6 +551,58 @@ class InstallerCredentialTests(unittest.TestCase):
         installer = INSTALLER.read_text(encoding="utf-8")
         self.assertIn("securityops_verify_flock_supervisor", installer)
         self.assertIn('"$LOCK_FILE" "$TRUSTED_FLOCK" "$TRUSTED_PYTHON" "$PPID"', installer)
+
+    def test_lock_marker_binding_survives_overlay_root(self) -> None:
+        # The live ISO's root (and so /run) is an overlay.  There, /proc/locks
+        # names the backing upper filesystem's device while stat(2) through the
+        # overlay reports the overlay's own device, so a device comparison can
+        # never authorize the real supervisor.
+        tools = {name: PROFILE / "bin" / name
+                 for name in ("flock", "python3", "unshare", "mount")}
+        if not all(path.exists() for path in tools.values()):
+            self.skipTest("fixed Guix lock test tools are unavailable")
+        script = r'''
+set -eu
+base=$1 private_state=$2 flock=$3 python=$4 mount=$5
+mkdir "$base/lower" "$base/upper" "$base/work" "$base/merged"
+layers="lowerdir=$base/lower,upperdir=$base/upper,workdir=$base/work"
+"$mount" -t overlay overlay -o "$layers,userxattr" "$base/merged" 2>/dev/null ||
+  "$mount" -t overlay overlay -o "$layers" "$base/merged" 2>/dev/null || exit 77
+lock=$base/merged/installer.lock
+: >"$lock"
+chmod 600 "$lock"
+exec "$flock" --close "$lock" bash -c '
+  "$4" -I -S -c "
+import os, sys
+st = os.stat(sys.argv[1])
+identity = f\"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}\"
+owner = sys.argv[2]
+held = [line.split() for line in open(\"/proc/locks\")]
+print(\"device-differs\" if not any(f[4] == owner and f[5] == identity
+                                    for f in held if len(f) > 5) else \"device-matches\")
+" "$2" "$PPID"
+  source "$1"
+  securityops_verify_flock_supervisor "$2" "$3" "$4" "$PPID" && echo bound
+' overlay-child "$private_state" "$lock" "$flock" "$python"
+'''
+        with tempfile.TemporaryDirectory(prefix="securityops-lock-overlay-") as temporary:
+            result = subprocess.run(
+                [str(tools["unshare"]), "-rm", BASH, "-c", script, "overlay-lock",
+                 temporary, str(PRIVATE_STATE), str(tools["flock"].resolve()),
+                 str(tools["python3"].resolve()), str(tools["mount"])],
+                cwd=ROOT,
+                env={"PATH": str(PROFILE / "bin")},
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=20,
+            )
+        if result.returncode == 77 or "unshare: " in result.stderr:
+            self.skipTest("unprivileged overlay mounts are unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Prove the fixture reproduces the live-ISO condition, then the binding.
+        self.assertEqual(result.stdout.split(), ["device-differs", "bound"])
 
     def test_real_profile_symlinks_resolve_to_immutable_store_targets(self) -> None:
         python = PROFILE / "bin/python3"
@@ -872,6 +963,21 @@ class InstallerCredentialTests(unittest.TestCase):
         self.assertIn('apply_live_keyboard_layout us ""', installer)
         self.assertIn("securityops_luks_passphrase_meets_policy", installer)
 
+    def test_live_layout_switch_never_pairs_new_layout_with_old_variant(self) -> None:
+        # Sway compiles the keymap after every input subcommand.  Switching the
+        # live br(abnt2) session to US by setting the layout first compiles the
+        # invalid us(abnt2) and fails, so the variant must be cleared first and
+        # the requested variant applied last; every intermediate keymap is valid.
+        installer = INSTALLER.read_text(encoding="utf-8")
+        start = installer.index('sway_command="')
+        command = installer[start:installer.index("\n", start)]
+        clear = command.index('xkb_variant \\"\\"')
+        layout = command.index('xkb_layout \\"$xkb_layout\\"')
+        variant = command.index('xkb_variant \\"$xkb_variant\\"')
+        self.assertLess(clear, layout)
+        self.assertLess(layout, variant)
+        self.assertEqual(command.count("input type:keyboard"), 3)
+
     def test_luks2_argon2id_profile_is_exact_and_read_back(self) -> None:
         candidates = sorted(Path("/gnu/store").glob("*-cryptsetup-*/sbin/cryptsetup"))
         if not candidates:
@@ -947,9 +1053,12 @@ class InstallerCredentialTests(unittest.TestCase):
             outside = root / "live-secret"
             outside.write_text("must-not-be-copied", encoding="utf-8")
             (source / "external").symlink_to(outside)
+            module = source / "module.scm"
+            module.write_text("(define-module (module))\n", encoding="utf-8")
+            os.utime(module, (1, 1))  # store-like timestamp
             destination = root / "copied"
             result = subprocess.run(
-                [str(cp), "-a", "--", str(source), str(destination)],
+                [str(cp), "-a", "--no-preserve=timestamps", "--", str(source), str(destination)],
                 cwd=ROOT,
                 check=False,
                 stdout=subprocess.PIPE,
@@ -960,9 +1069,24 @@ class InstallerCredentialTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((destination / "external").is_symlink())
             self.assertEqual(os.readlink(destination / "external"), str(outside))
+            self.assertGreater((destination / "module.scm").stat().st_mtime, 1)
+
+    def test_system_init_loads_a_fresh_target_copy_of_the_os_modules(self) -> None:
+        # The pinned securityops channel ships modules with the same names as
+        # OS-local ones; Guile keeps a channel .go unless the source is newer,
+        # and store files are dated 1970.
         installer = INSTALLER.read_text(encoding="utf-8")
-        self.assertIn('cp -a -- "$SRC" /mnt/etc/securityops/src', installer)
+        self.assertIn(
+            'cp -a --no-preserve=timestamps -- "$SRC" "$TARGET_SRC"', installer
+        )
+        self.assertIn("TARGET_SRC=/mnt/etc/securityops/src", installer)
         self.assertNotIn('cp -aL "$SRC"', installer)
+        launch = installer[installer.index('-s "$COW_INIT_HELPER" /mnt /mnt/etc/config.scm'):]
+        launch = launch[:launch.index("\n")]
+        self.assertIn('"$PINNED_CHANNELS" "$TARGET_SRC"', launch)
+        self.assertNotIn('"$SRC"', launch)
+        copy = installer.index('cp -a --no-preserve=timestamps -- "$SRC" "$TARGET_SRC"')
+        self.assertLess(copy, installer.index('-s "$COW_INIT_HELPER" /mnt /mnt/etc/config.scm'))
 
     def test_guix_iso_bare_root_uuid_decodes_and_protects_all_matches(self) -> None:
         python = PROFILE / "bin/python3"
@@ -1195,7 +1319,9 @@ class InstallerCredentialTests(unittest.TestCase):
         self.assertIn('"$INSTALLER_START_TIME" "$TRUSTED_FLOCK" "$TRUSTED_GUIX"', installer)
         self.assertNotIn('(list "/run/current-system/profile/bin/guix"', helper)
         self.assertIn('"time-machine" "-C" channels', helper)
-        self.assertIn('"system" "init" "-L" source', helper)
+        self.assertIn('"repl" "-q" "-L" source "--"', helper)
+        self.assertIn('(string-append source "/securityops/installer/system-init.scm")', helper)
+        self.assertNotIn('"system" "init" "-L" source', helper)
         self.assertEqual(helper.count('"--fallback" "--"'), 1)
         self.assertIn("mount-cow-store target backing-directory", helper)
         self.assertIn("unmount-cow-store target backing-directory", helper)
@@ -1277,7 +1403,156 @@ class InstallerCredentialTests(unittest.TestCase):
         self.assertIn('"$TRUSTED_SETSID" "$TRUSTED_FLOCK" -n -E 75 --no-fork', installer)
         self.assertIn('"$TRUSTED_FLOCK" -n -E 75 --no-fork "$COW_LOCK_FILE"', installer)
         self.assertIn("verify-lifecycle-supervisor!", helper)
-        self.assertIn('~2,\'0x:~2,\'0x:~a', helper)
+        # The lock is proven from the inherited descriptor's own fdinfo; the
+        # stat(2) device never matches /proc/locks on the live overlay root.
+        self.assertIn('(format #f "/proc/self/fdinfo/~a" fd)', helper)
+        self.assertIn('(string=? "lock:" (list-ref fields 0))', helper)
+        self.assertNotIn('"/proc/locks"', helper)
+        self.assertNotIn('~2,\'0x:~2,\'0x:~a', helper)
+
+    def test_mount_container_runs_in_a_freshly_executed_helper(self) -> None:
+        # run-container clones the multi-threaded helper; under Guile 3.0.11 a
+        # primitive-fork in that clone blocks forever joining a thread that
+        # does not exist there, and its Scheme signal handlers never run.  The
+        # clone must immediately exec a fresh helper in the new namespace.
+        helper = COW_HELPER.read_text(encoding="utf-8")
+        launcher = helper[helper.index("(define (exec-mount-container argv extensions)"):]
+        launcher = launcher[:launcher.index("\n(define ")]
+        self.assertIn("(fcntl %lifecycle-lock-port F_SETFD 0)", launcher)
+        self.assertIn("(apply execle (car argv)", launcher)
+        self.assertIn('"GUILE_EXTENSIONS_PATH="', launcher)
+        self.assertNotIn("(primitive-fork)", launcher)
+        self.assertIn("(exec-mount-container argv extensions)", helper)
+        self.assertIn('(cons "--container" container-arguments)', helper)
+        self.assertIn('(list (car words) "--no-auto-compile")', helper)
+        self.assertIn("(immutable-store-executable? (car words))", helper)
+        # The fresh process revalidates every argument and claims the lock
+        # descriptor that its parent, the helper, owns.
+        self.assertIn('(("--container" . container-arguments)', helper)
+        self.assertIn(
+            "(validate-arguments container-arguments #:lock-owner (getppid))", helper
+        )
+        self.assertIn('(unsetenv "GUILE_EXTENSIONS_PATH")', helper)
+        self.assertIn("(apply run-install (append container-arguments '(#:container? #t)))", helper)
+        self.assertEqual(helper.count("(run-container "), 1)
+
+    def test_channel_checkouts_live_on_the_target_disk(self) -> None:
+        # The pinned time-machine checkouts do not fit the live image's
+        # RAM-backed root; they must go to a fresh root-only directory on the
+        # target's /tmp, which mount-cow-store binds over /tmp.
+        helper = COW_HELPER.read_text(encoding="utf-8")
+        mounted = helper.index("(mount-cow-store target backing-directory)")
+        cache = helper.index('(mkdtemp "/tmp/securityops-guix-cache.XXXXXX")')
+        exported = helper.index('(setenv "XDG_CACHE_HOME" checkout-cache)')
+        command = helper.index("(set! command-ok? (run-owned-command))")
+        self.assertLess(mounted, cache)
+        self.assertLess(cache, exported)
+        self.assertLess(exported, command)
+        self.assertIn("(chmod checkout-cache #o700)", helper)
+        self.assertIn("(delete-file-recursively checkout-cache)", helper)
+
+    def test_worker_failures_are_reported_in_the_install_log(self) -> None:
+        helper = COW_HELPER.read_text(encoding="utf-8")
+        self.assertIn("cow-system-init: Guix worker could not start: ~s ~s~%", helper)
+        self.assertIn("cow-system-init: Guix worker failed (exit ~a, signal ~a)~%", helper)
+        self.assertIn("cow-system-init: mount container could not start: ~s ~s~%", helper)
+
+    def test_live_daemon_never_hard_links_into_the_overlay_store(self) -> None:
+        # link(2) into a lower-layer .links entry on the overlay store forces a
+        # copy-up and can fail with EINTR, aborting `guix system init'.
+        config = (ROOT / "config.scm").read_text(encoding="utf-8")
+        service = config[config.index("(guix-service-type config =>"):]
+        service = service[:service.index("(sysctl-service-type config =>")]
+        self.assertIn("(extra-options", service)
+        self.assertIn('(cons "--disable-deduplication"', service)
+        self.assertIn("(guix-configuration-extra-options config)", service)
+
+    def test_container_tmp_is_world_writable_for_builtin_downloads(self) -> None:
+        # mount-cow-store bind-mounts TARGET/tmp, created under umask 077, on
+        # /tmp; builtin:git-download runs unchrooted there as the build user.
+        helper = COW_HELPER.read_text(encoding="utf-8")
+        mounted = helper.index("(mount-cow-store target backing-directory)")
+        fix = helper.index('(chmod "/tmp" #o1777)', mounted)
+        check = helper.index('(error "/tmp is not the target\'s bind-mounted /tmp")', mounted)
+        self.assertLess(check, fix)
+        self.assertIn("(= (stat:ino tmp) (stat:ino target-tmp))", helper[mounted:fix])
+        self.assertLess(fix, helper.index("(start-guix-daemon! (list (number->string (getpid))))"))
+        self.assertLess(fix, helper.index('(mkdtemp "/tmp/securityops-guix-cache.XXXXXX")'))
+
+    def test_failed_init_reports_the_database_snapshot_accurately(self) -> None:
+        installer = INSTALLER.read_text(encoding="utf-8")
+        failure = installer[installer.index("wait_owned_cow_helper || rc=$?"):]
+        failure = failure[:failure.index("\nfi\n")]
+        retained = failure.index("protected database snapshot retained at")
+        self.assertLess(failure.index('elif [ -e "$GUIX_DB_BACKUP_FILE" ]; then'), retained)
+        self.assertIn("completed its cleanup and removed its database snapshot", failure)
+
+    def test_alongside_cleanup_preserves_ownership_checks_inside_and_outside_traps(self) -> None:
+        functions = "\n".join(
+            installer_function(name)
+            for name in ("cleanup_target_state", "cleanup_all", "on_signal",
+                         "validate_created_partition_layout")
+        )
+        fixture = r'''
+set -Eeuo pipefail
+phase=$1
+ownership=$2
+MODE=alongside
+WIPED=1
+COW_HELPER_ACTIVE=0
+COW_HELPER_LAUNCH_IN_PROGRESS=0
+TARGET_MOUNT_ATTEMPTED=1
+TARGET_MOUNTED=1
+CRYPTROOT_OPEN_ATTEMPTED=0
+CRYPTROOT_OPENED=0
+EXPECTED_ROOTDEV_MAJMIN=259:5
+LOG=/dev/null
+exec 3>&1
+findmnt() {
+    if [ "$ownership" = other-mount ]; then printf '259:6\n'
+    else printf '259:5\n'
+    fi
+}
+target_identity_matches_snapshot() { [ "$ownership" != other-disk ]; }
+validate_alongside_partition_layout() {
+    [ "$ownership" != changed-gpt ] || return 1
+    printf 'GPT_VALIDATED\n'
+}
+cleanup_private_state() { :; }
+log() { printf '%s\n' "$*"; }
+umount() {
+    [ "$*" = "-R /mnt" ] || return 1
+    printf 'UNMOUNTED\n' >&3
+}
+case "$phase" in
+    normal) cleanup_target_state ;;
+    exit) trap cleanup_all EXIT; exit 7 ;;
+    term)
+        trap cleanup_all EXIT
+        trap 'printf "TERM_ENTRY_STATUS=%s\n" "$?"; on_signal 143 TERM' TERM
+        parent=$BASHPID
+        (sleep 0.1; kill -TERM "$parent") &
+        wait "$!"
+        ;;
+esac
+'''
+        for phase, status in (("normal", 0), ("exit", 7), ("term", 143)):
+            for ownership in ("owned", "other-mount", "other-disk", "changed-gpt"):
+                with self.subTest(phase=phase, ownership=ownership):
+                    result = subprocess.run(
+                        [BASH, "-p", "-c", functions + "\n" + fixture, "cleanup-test",
+                         phase, ownership], cwd=ROOT, check=False, capture_output=True,
+                        text=True, timeout=10,
+                    )
+                    owned = ownership == "owned"
+                    expected_status = 1 if phase == "normal" and not owned else status
+                    self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+                    if phase == "term":
+                        self.assertIn("TERM_ENTRY_STATUS=143", result.stdout)
+                    self.assertEqual(result.stdout.splitlines().count("UNMOUNTED"), int(owned),
+                                     result.stdout + result.stderr)
+                    self.assertEqual("mounted device identity is not installer-owned" in result.stdout,
+                                     not owned, result.stdout + result.stderr)
 
     def test_signal_is_latched_across_async_helper_pid_capture(self) -> None:
         installer = INSTALLER.read_text(encoding="utf-8")

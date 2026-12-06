@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = ROOT / "securityops/sessions.scm"
@@ -54,8 +53,7 @@ def generate(output: Path, desktop: str) -> subprocess.CompletedProcess[str]:
         ],
         cwd=ROOT,
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         timeout=30,
     )
@@ -83,7 +81,7 @@ class DesktopChoiceTests(unittest.TestCase):
         self.assertIn("#:use-module (xlibre)", sessions)
         self.assertIn("(xorg-wrapper", sessions)
         self.assertIn("(xlibre-configuration", sessions)
-        self.assertIn('xlibre-server xmonad', CONFIG.read_text(encoding="utf-8"))
+        self.assertIn("xlibre-server xmonad", CONFIG.read_text(encoding="utf-8"))
         self.assertIn('plasma-workspace "/bin/startplasma-wayland"', sessions)
         self.assertIn("XDG_SESSION_TYPE=wayland", sessions)
         self.assertIn("XDG_SESSION_TYPE=x11", sessions)
@@ -94,11 +92,11 @@ class DesktopChoiceTests(unittest.TestCase):
         channels = CHANNELS.read_text(encoding="utf-8")
         self.assertNotIn("(name 'guix-xlibre)", channels)
         self.assertIn(
-            '(name \'securityops)',
+            "(name 'securityops)",
             channels,
         )
         self.assertIn(
-            '(commit "017b9e3aa09bbafca341dfba7c91ca96211e8020")',
+            '(commit "3bc183e63eb41edebc6d95251d8d78199c47618c")',
             channels,
         )
         securityops_entry = channels.split("(name 'securityops)", 1)[1].split(
@@ -109,9 +107,9 @@ class DesktopChoiceTests(unittest.TestCase):
 
     def test_installer_offers_no_stale_or_masqueraded_xorg_choice(self) -> None:
         installer = INSTALLER.read_text(encoding="utf-8")
-        menu = installer.split('DESKTOP=$(menu "Desktop / window manager:"', 1)[1].split(
-            ") || exit 1", 1
-        )[0]
+        menu = installer.split('DESKTOP=$(menu "Desktop / window manager:"', 1)[
+            1
+        ].split(") || exit 1", 1)[0]
         self.assertIn('"sway"', menu)
         self.assertIn('"xmonad-xlibre"', menu)
         self.assertIn('"kde"', menu)
@@ -142,15 +140,16 @@ class DesktopChoiceTests(unittest.TestCase):
                     [
                         guile,
                         "-c",
-                        "(call-with-input-file (cadr (command-line)) "
-                        "(lambda (p) (let loop () (let ((x (read p))) "
-                        "(unless (eof-object? x) (loop))))))",
+                        (
+                            "(call-with-input-file (cadr (command-line)) "
+                            "(lambda (p) (let loop () (let ((x (read p))) "
+                            "(unless (eof-object? x) (loop))))))"
+                        ),
                         str(output),
                     ],
                     cwd=ROOT,
                     check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                     text=True,
                     timeout=30,
                 )

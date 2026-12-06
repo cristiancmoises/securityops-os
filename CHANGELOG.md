@@ -9,14 +9,154 @@ greeting, `/etc/securityops/build-id`).
 © Cristian Cezar Moisés · AGPL-3.0-or-later OR a separately executed
 commercial agreement for first-party code · sac@securityops.co
 
-> **Release: `1.14.0` (r13 · kernel 7.3.4 · Sway)** —
-> Security Ops OS distribution identity, non-reusable live credentials,
-> protected installer credential transport, scoped dual-licensing notices,
-> the full maintainer channel graph and the fast-install flow (guided
-> installer + Installer 2 + Guix Center).
+> **Release: `1.14.1` (r14 · kernel 7.3.5 · Sway)** —
+> replaces the withdrawn 1.14.0 image: guided *Install alongside Windows*,
+> Linux 7.3.5, a visible one-boot live credential after the graphics handoff,
+> and guided-installer fixes found during QEMU boot and install validation.
+
+## [1.14.1] — 2026-11-26
+
+- Binary substitutes: use the Security Ops `.com.br` cache followed by GNU
+  Guix CI across the live image, installer and build tools. Remove the `.co`
+  endpoint from defaults after repeated stalled metadata queries during
+  installation; substitute signature verification remains enabled.
+- Guided installer: initialize account databases from the installed generation's
+  complete user and group declarations before applying the administrative
+  password. Account creation stays inside the target root, and password
+  verifiers remain outside the Guix store.
+- Guided installer: create public system directories with traversable
+  permissions while retaining restrictive modes for private installer state,
+  configuration and password files.
+- Guided installer: restrict automatic Guix package discovery to
+  `securityops/packages` while preserving explicit imports from the staged
+  source tree. Scanning the whole checkout loaded executable test scripts
+  during installation, allowing unintended test builds and process changes.
+- Guided installer: preserve the alongside-layout validation result during
+  cancellation. Bash trap status could otherwise make cleanup refuse to
+  unmount a correctly verified installer-owned target.
+- Live image: run `guix-daemon` with `--disable-deduplication`. The live store
+  and the installer's copy-on-write store are overlays over the read-only
+  image; hard-linking into a lower-layer `/gnu/store/.links` entry forced a
+  copy-up and overlayfs could fail that `link(2)` with `EINTR`, aborting
+  `guix system init`. The installed store is still deduplicated by
+  `guix system init` on the target file system.
+- Live image: keep the one-boot credential visible on VT1 after the DRM
+  framebuffer takeover clears the console.
+- Guided installer: prove the lifecycle lock from the supervisor's own file
+  descriptor (`/proc/<pid>/fdinfo`). On the live overlay root, `/proc/locks`
+  reports the backing file system's device, so the installer refused to start.
+- Guided installer: clear the XKB variant before switching layouts, so moving
+  from Brazilian ABNT2 to US no longer requests the invalid `us(abnt2)` keymap.
+- Guided installer: start the mount-namespace container by executing a fresh
+  helper. Under Guile 3.0.11 a `primitive-fork` inside the cloned
+  multi-threaded process could block forever, hanging `guix system init`.
+- Guided installer: keep pinned channel checkouts in a root-only directory on
+  the target disk; they do not fit the live image's RAM-backed root.
+- Guided installer: copy the Security Ops modules to the target with fresh
+  timestamps and load that copy for `guix system init`. The pinned
+  `securityops` channel ships modules with the same names, and Guile used the
+  channel's compiled versions over the 1970-dated store sources, so
+  installation failed on Esquema's missing `sources/esquema-0.3.0-src.tar.gz`.
+  Later `guix system reconfigure -L /etc/securityops/src` runs benefit too.
+- Guided installer: make the target `/tmp` that the copy-on-write store
+  bind-mounts on `/tmp` world-writable and sticky again. It was created
+  root-only under the installer's `umask 077`, and builtin Git downloads, which
+  run outside the build chroot, failed with `chdir: Permission denied` whenever
+  a Git source had to be fetched instead of substituted (first seen with
+  mpv 0.42.0).
+- Guided installer: report Guix worker start and exit failures in the install
+  log, and state accurately whether the database snapshot was retained.
+- Documentation: shorter English and Portuguese READMEs; installation,
+  tools, channel, building, comparison and engineering-log details moved to
+  `docs/`.
+- Guided installer: add *Install alongside Windows*. It creates one partition in
+  the largest unallocated region (at least 64 GiB, 1 MiB guard on each side) of
+  a GPT disk, reuses the single existing EFI system partition without
+  formatting it (inspected read-only first: FAT, at least 30 MiB free) and
+  passes `--windows-chainload` so GRUB gains a *Windows* entry for
+  `EFI/Microsoft/Boot/bootmgfw.efi`. The reviewed partition table is re-read
+  before the first write; afterwards every pre-existing partition must be
+  byte-for-byte unchanged with exactly one new Linux partition inside the
+  reviewed region, and that invariant replaces the erase-layout check at every
+  later destructive gate.
+- Guided installer: list disks by size/model with *[Windows]*, *[BitLocker]*
+  and *[Linux]* tags, never list the live medium, warn before erasing a Windows
+  disk or touching a BitLocker disk, confirm with a typed `INSTALL`/`ERASE`
+  instead of a device path, warn about battery/network, and explain how to turn
+  Secure Boot off (installation still refuses while it is enabled).
+- Add `docs/INSTALL-FROM-WINDOWS.md` (+ pt-BR) and the read-only
+  `tools/windows/SecurityOps-Check.ps1` readiness check.
+
+- Update the authenticated Security Ops channel to `3bc183e63e`. Build GuixVis 0.10.0 from its upstream Git source and checksummed Cargo dependencies for its terminal, web and Emacs interfaces.
+
+- Pin Linux 7.3.5 through `securityopsctl kernel set`, recording the verified
+  kernel.org archive SHA-256 and Guix Nix-base32 hash. This is source metadata;
+  configure, build, boot and ISO qualification remain required.
 
 ## [1.14.0] — 2026-11-13
 
+- Select GUIX-INSTALL 0.5.4 from its signed upstream source, including the native
+  Tk interface, terminal wizard and a complete Security Ops installation preset.
+  Reuse the guided OS configuration generator, pinned release kernel and channel
+  graph, signed substitute services and runtime hardening. Preserve terminal
+  defaults, disk identity checks and typed erase consent; keep native tests and
+  real boot/installation qualification mandatory.
+  Build directly from the verified Python source; do not execute the upstream
+  end-user network bootstrap as a GNU build phase.
+
+- Select Zupt and Zupt GUI 5.2.10 from the signed upstream release source.
+  Keep the replacement password/TTY signal suite, installed CLI checks and
+  matching-CLI GUI workflows; adapt generated fixture interpreters for Guix
+  and require all three OpenSSL ML-KEM interoperability checks.
+
+- Withdraw the live image while boot and graphical-session validation is
+  completed. Declare the chpasswd PAM policy required by live credential
+  provisioning, and expand Sway input and bar blocks to valid multiline
+  syntax in both the main and fallback configurations.
+- Add real Sway parser regression checks for both configurations, including
+  a negative check that rejects the original malformed inline block.
+- Validate the current desktop modules in the public source gate and preserve
+  the ordered Security Ops mirror, build-farm and GNU Guix CI substitute policy.
+- Start Maltego without its splash screen so the first-run master-password
+  dialog remains accessible under Sway.
+- Ship standalone validation tools under `tools/validation` and exclude private
+  instruction files from the distributed source.
+- Align selected program versions with the current Security Ops channel,
+  including GUIXVIS 0.10.0 with both native Emacs libraries, LibreWolf 160.0-1,
+  Chrome 157.0.8103.78-1, Nmap 7.993 and the current desktop/media tools.
+- Select the portable Ungoogled Chromium 156.0.8078.79-1 recipe in place of
+  the older source-package variant, retaining its user-namespace sandbox.
+- Prevent older Home-profile programs from shadowing explicit system overrides;
+  preserve unrelated outputs and the existing package-removal policy.
+- Use the current channel XMonad package in the immutable session launcher.
+- Generate the installed Sway skeleton with a multiline bar block and validate
+  it with the real Sway parser alongside the live configurations.
+- Configure the Home Fish service with the selected default-output override,
+  preventing its older default package from shadowing system Fish. Regression
+  checks inspect the folded Home profile and preserve non-default outputs.
+- Build mpv 0.42.0 against the selected FFmpeg 9.0.2 and propagate that same
+  codec provider for libmpv's pkg-config interface. This prevents the inherited
+  FFmpeg 8.1.2 dependency from conflicting with the system profile. Regression
+  checks reconcile transitive system/Home manifests with explicit overrides.
+- Refresh GNU Guix to authenticated commit `6014a8bbc0a2275d2078b4a2a3a36dc7a046f02a`
+  so inherited recipes use the current native browser engine. Select reviewed
+  channel providers explicitly for live and installed package overrides, retaining
+  Guix version-prefix/output checks and provider-substitution negative tests.
+- Advance the securityops channel to `fa9d463448` (2026-11-15), retaining
+  Tor Browser 16.0.1 and its bundled ICU, with current channel build fixes.
+- Advance the channel checkpoint to `c2340407b6`, preserving LibreWolf's
+  native NSS/NSPR loader paths instead of injecting AutoFirma compatibility
+  libraries into the browser engine. Application version numbers are unchanged.
+- Advance the channel checkpoint to `2a3e48bbbd`, incorporating the published
+  Zupt CLI/GUI 5.2.10 recipes and AusweisApp Qt build/runtime corrections.
+  Retain the OS's immutable Zupt source and its enabled interoperability and
+  GUI checks. The kernel recipe and version remain unchanged.
+- Refresh the channel checkpoint to `0c35180463`, retaining its upstream
+  Wayland configure-flag fix without disabling documentation or tests.
+- Incorporate channel `0c35180463` after its latest updates: all 13 ArtCraft
+  recipes declare D-Bus and Zenity for file-chooser fallback under Wayland;
+  Tor Browser's build selects the required ICU 78 input and Zupt retains its
+  password-entry regression check. Application version numbers are unchanged.
 - Refresh the securityops channel pin to `34a009905` (2026-11-14): ArtCraft
   suite runtime fixes (Wayland client libraries on the runtime path and
   official upstream redistribution notices), Tor Browser 16.0.1 runtime
@@ -30,13 +170,13 @@ commercial agreement for first-party code · sac@securityops.co
   recipe) from the cdn.kernel.org source with the developer-authenticated
   SHA-256 pinned in `securityops/settings.json`.
 - Reproduce the maintainer's full working channel graph at exact commits:
-  guix 505ade83, nonguix c241d19f, radix d12acbe8, rosenthal bfe0d737,
-  small-guix 26cc257, securityops 34a009905, gocix d4beb391, sops-guix
+  guix 6014a8bb, nonguix c241d19f, radix d12acbe8, rosenthal bfe0d737,
+  small-guix 26cc257, securityops 2a3e48bbbd, gocix d4beb391, sops-guix
   c53e27e5, served from the primary Forgejo namespace. Retire the separate
   guix-xlibre channel: XLibre now ships inside the securityops channel.
 - Refresh package overrides to the newest versions available in the pinned
   graph: thunar 4.20.10, heroic 2.22.1, steam 1.0.0.87, torbrowser 16.0.1,
-  guixvis 0.8.0, security-ops-installer2 0.1.0, securityops-guix-center 0.2.0.
+  guixvis 0.10.0, security-ops-installer2 0.1.0, securityops-guix-center 0.2.0.
 - Add the ArtCraft creative suite from official upstream Linux binaries:
   PhotoCraft 0.9.0, VectorCraft 0.10.0, FilmCraft 0.7.2, LightCraft 0.8.0,
   PdfCraft 0.8.0, EffectCraft 0.10.0, DesignCraft 0.8.0, FigCraft 0.6.0,
@@ -62,7 +202,7 @@ commercial agreement for first-party code · sac@securityops.co
 - Preserve channel pins, release identity, package overrides and every kernel
   hardening value/guard. All 29 requested names occur in this source tree's
   Kconfig declarations; resolved values and dependencies remain unvalidated.
-- CT128's tiny build was denied a read-only bind remount by outer AppArmor
+- The isolated build environment's tiny build was denied a read-only bind remount by outer AppArmor
   before its builder ran. Pinned derivation, compilation, boot and ISO gates
   remain pending; no production approval, host reconfiguration or new ISO.
 
@@ -74,7 +214,7 @@ commercial agreement for first-party code · sac@securityops.co
 - Add Python and native Guile positive/adversarial cases, including initial
   releases, literal `.0`, leading zeroes, Unicode/control input, URL mismatch,
   release grammar and missing-Guix no-write behavior.
-- Linux 7.3 dry-run on CT128 now reaches the missing-Guix prerequisite, without
+- Linux 7.3 dry-run now reaches the missing-Guix prerequisite, without
   changing the existing 7.2.11 pin. This is not source admission, a kernel/ISO
   build, boot, installation or production approval.
 
@@ -411,8 +551,8 @@ commercial agreement for first-party code · sac@securityops.co
 ## [1.11.0] — 2026-07-08  ("Security Ops" r9 · fast · kernel 7.1.3)
 
 ### Fixed
-- **Terminals/apps failing for a nonexistent `berkeley` user.** `kitty.conf` and
-  `alacritty.toml` hardcoded the build host's `/home/berkeley/.guix-profile/bin/fish`;
+- **Terminals/apps failing for a nonexistent build-host user.** `kitty.conf` and
+  `alacritty.toml` hardcoded the build host's user-profile path to fish;
   they now use `/run/current-system/profile/bin/fish`, which exists for the live
   `securityops` user.
 - **The installer would not start.** `security-ops-install` self-elevated with
@@ -638,7 +778,7 @@ loading, and make sway resilient.
      driver is bound.  `vesa`/`fbdev` stay for the `nomodeset` safe-graphics
      entries.
 - **rofi did not load.**  `dotfiles/rofi/config.rasi` ended with
-  `@theme "/home/berkeley/.local/share/rofi/themes/squared-nord.rasi"` — a
+  an absolute path to `squared-nord.rasi` in the build host's home directory — a
   build-host path that does not exist on the live system (wrong user, file not
   shipped), so rofi aborted on startup.  Now uses a theme that **ships with
   rofi** (`gruvbox-dark`), and `rofi` is added to the **system** profile so it is

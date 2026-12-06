@@ -1,29 +1,17 @@
-# Download the Security Ops OS live ISO
+# Security Ops OS v1.14.1 r14 — experimental live preview
 
-> **Temporarily unavailable — v1.14.0 is being revalidated.**
->
-> A boot regression was found during QEMU validation of the v1.14.0 image.
-> The release assets have been withdrawn from every public mirror and no
-> direct link, torrent, magnet link or checksum is published until a fixed
-> image passes boot validation on both QEMU and physical hardware.
+**Tested in QEMU live mode only. Complete installation, dual boot and physical hardware are NOT validated.** This is an experimental preview, not an installation-ready release. Use it as live media without modifying existing disks.
 
-## Build it yourself
+The live image boots to the login screen and Sway desktop in QEMU. The build verifies Linux 7.3.5-SecurityOps, the BIOS/UEFI boot catalog and 171 embedded source files. A boot catalog check is not a physical-hardware boot test.
 
-The source in this repository remains public and buildable. Clone the tagged
-source and run the maintainer tool. It validates the canonical OS settings,
-uses the pinned channel set and the ordered substitute servers (Security Ops
-build farm first, GNU Guix CI second), builds the image and verifies its
-checksum:
+**Known installation failure:** an attempted installation failed while preparing Chromium after memory exhaustion. This image still includes Chromium; the newer image removing it has not completed its build. Full installation and Windows dual boot remain pending. Reproducibility and the complete source-validation gate have not passed.
 
-```sh
-git clone --branch v1.14.0 --depth 1 \
-  https://github.com/cristiancmoises/securityops-os.git
-cd securityops-os
-./securityopsctl doctor
-./securityopsctl build
-```
+- [Direct ISO download](https://guix.securityops.co/securityops-os-torrent/v1.14.1-live-preview1/image-v1.14.1-r14.iso)
+- [Torrent](https://guix.securityops.co/securityops-os-torrent/v1.14.1-live-preview1/securityops-os-v1.14.1-live-preview1.torrent)
+- [Magnet](magnet:?xt=urn:btih:8e67c209493633d114eca7c862901f60bb166de9&dn=image-v1.14.1-r14.iso&ws=https%3A%2F%2Fguix.securityops.co%2Fsecurityops-os-torrent%2Fv1.14.1-live-preview1%2Fimage-v1.14.1-r14.iso)
 
-See the README and `./securityopsctl --help` for package, kernel, release and
-resource-control commands.
+ISO size: 11,672,995,840 bytes.
 
-© Cristian Cezar Moisés · sac@securityops.co · AGPL-3.0-or-later
+SHA-256: `8627b6881d7ac79189c77ae46b7cbf37a7bb931b46253fa260b664ce307f8017`.
+
+**Português:** versão experimental testada somente em modo live no QEMU. A instalação apresentou falha; instalação completa, dual boot com Windows e hardware físico ainda não foram validados. Esta imagem ainda inclui Chromium. Use como mídia live sem modificar seus discos.

@@ -27,6 +27,7 @@
   #:use-module (ice-9 popen)
   #:use-module (ice-9 regex)
   #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 textual-ports)
   #:use-module (shepherd system)
   #:use-module (sqlite3)
   #:use-module (srfi srfi-1))
@@ -109,7 +110,7 @@
               ("SSL_CERT_DIR" . ,certificate-directory)
               ("GIT_SSL_CAINFO" . ,certificate-file))))
 
-(define (validate-arguments arguments)
+(define* (validate-arguments arguments #:key (lock-owner (getpid)))
   (unless (= (length arguments) 13)
     (fail "expected TARGET CONFIG CHANNELS SOURCE SUBSTITUTE-URLS DB-BACKUP CERT-FILE CERT-DIR PRIVATE-ROOT INSTALLER-PID INSTALLER-START TRUSTED-FLOCK GUIX"))
   (for-each (lambda (value)
@@ -157,7 +158,7 @@
       (fail "private environment root has unsafe metadata"))
     (unless (pid-matches? installer-pid installer-start)
       (fail "declared installer process identity is stale or malformed"))
-    (verify-lifecycle-supervisor! trusted-flock)
+    (verify-lifecycle-supervisor! trusted-flock lock-owner)
     (unless (immutable-store-executable? guix-executable)
       (fail "Guix executable is not an immutable trusted store path"))))
 
@@ -276,17 +277,23 @@
               (equal? start-time (process-start-time pid))
               pid))))
 
-(define (verify-lifecycle-supervisor! trusted-flock)
+(define* (verify-lifecycle-supervisor! trusted-flock #:optional (owner (getpid)))
   (unless (immutable-store-executable? trusted-flock)
     (fail "trusted flock path is not an immutable executable"))
   (unless (and (canonical-path? %lifecycle-lock)
                (safe-root-owned-path? %lifecycle-lock 'regular #o600))
     (fail "COW lifecycle lock has unsafe metadata"))
-  ;; `flock --no-fork' opens and locks the file, then execs this Guile process.
-  ;; Locate that inherited open-file description, prove this exact PID owns the
-  ;; matching kernel FLOCK, and mark it close-on-exec.  It stays open in the
-  ;; helper, mount-container, and persistent command supervisor, but closes in
-  ;; the actual Guix worker at execve(2).
+  ;; `flock --no-fork' opens and locks the file, then execs this Guile process,
+  ;; so the helper's own PID owns the kernel FLOCK.  The mount-container
+  ;; helper verifies the same lock as owned by its parent, the helper.
+  (claim-lifecycle-lock-descriptor! owner))
+
+(define (claim-lifecycle-lock-descriptor! owner)
+  ;; Locate the single inherited open-file description of the lifecycle lock,
+  ;; prove that process OWNER holds a write FLOCK on it, and mark it
+  ;; close-on-exec.  It stays open in the helper, mount-container, and
+  ;; persistent command supervisor, but closes in the actual Guix worker at
+  ;; execve(2).
   (let* ((matching-fds
           (filter-map
            (lambda (fd)
@@ -295,37 +302,39 @@
                      (canonicalize-path (format #f "/proc/self/fd/~a" fd)))))
                (and resolved (string=? resolved %lifecycle-lock) fd)))
            (iota 253 3)))
-         (metadata (lstat %lifecycle-lock))
-         (inode (stat:ino metadata)))
+         (metadata (lstat %lifecycle-lock)))
     (unless (= 1 (length matching-fds))
       (fail "helper did not inherit exactly one COW lifecycle lock descriptor"))
-    (let ((fd (car matching-fds)))
+    (let* ((fd (car matching-fds))
+           (held (stat (format #f "/proc/self/fd/~a" fd))))
+      (unless (and (= (stat:dev held) (stat:dev metadata))
+                   (= (stat:ino held) (stat:ino metadata)))
+        (fail "COW lifecycle lock descriptor names a different file"))
+      ;; Read the lock from this descriptor's fdinfo rather than matching
+      ;; stat(2) against /proc/locks: on the live ISO's overlay root the kernel
+      ;; reports the backing upper filesystem's device there, not the overlay's.
+      (unless
+          (call-with-input-file (format #f "/proc/self/fdinfo/~a" fd)
+            (lambda (port)
+              (let loop ()
+                (let ((line (read-line port)))
+                  (cond
+                   ((eof-object? line) #f)
+                   (else
+                    ;; "lock:\t1: FLOCK  ADVISORY  WRITE <pid> <dev:ino> 0 EOF"
+                    (let ((fields (string-tokenize line)))
+                      (if (and (>= (length fields) 6)
+                               (string=? "lock:" (list-ref fields 0))
+                               (string=? "FLOCK" (list-ref fields 2))
+                               (string=? "ADVISORY" (list-ref fields 3))
+                               (string=? "WRITE" (list-ref fields 4))
+                               (string=? (number->string owner)
+                                         (list-ref fields 5)))
+                          #t
+                          (loop)))))))))
+        (fail "helper does not own the exact COW lifecycle lock"))
       (fcntl fd F_SETFD FD_CLOEXEC)
-      (set! %lifecycle-lock-port (fdopen fd "r")))
-    (call-with-values
-        (lambda () (device-number->major+minor (stat:dev metadata)))
-      (lambda (major minor)
-        (let ((identity (format #f "~2,'0x:~2,'0x:~a"
-                                major minor inode)))
-          (unless
-              (call-with-input-file "/proc/locks"
-                (lambda (port)
-                  (let loop ()
-                    (let ((line (read-line port)))
-                      (cond
-                       ((eof-object? line) #f)
-                       (else
-                        (let ((fields (string-tokenize line)))
-                          (if (and (>= (length fields) 6)
-                                   (string=? "FLOCK" (list-ref fields 1))
-                                   (string=? "ADVISORY" (list-ref fields 2))
-                                   (string=? "WRITE" (list-ref fields 3))
-                                   (string=? (number->string (getpid))
-                                             (list-ref fields 4))
-                                   (string=? identity (list-ref fields 5)))
-                              #t
-                              (loop)))))))))
-            (fail "helper does not own the exact COW lifecycle lock")))))))
+      (set! %lifecycle-lock-port (fdopen fd "r")))))
 
 (define (process-group-alive? pgid)
   (and pgid
@@ -571,15 +580,62 @@
               (delete-file backup)
               (sync-directory! (dirname backup))))))))
 
-(define (call-with-mount-container thunk backup database-file
+(define (self-invocation-prefix)
+  "Return the interpreter invocation that started this helper, up to and
+including \"-s SCRIPT\", with auto-compilation disabled.  The installer starts
+the helper from fixed immutable store paths through flock --no-fork."
+  (let* ((raw (call-with-input-file "/proc/self/cmdline" get-string-all))
+         (words (match (reverse (string-split raw #\nul))
+                  (("" . rest) (reverse rest))
+                  (all (reverse all))))
+         (tail (member "-s" words)))
+    (unless (and tail (pair? (cdr tail))
+                 (string=? (cadr tail) (car (command-line)))
+                 (immutable-store-executable? (car words)))
+      (error "cannot reconstruct the trusted helper invocation"))
+    (append (list (car words) "--no-auto-compile")
+            (list-head (cdr words) (- (length words) (length tail) 1))
+            (list "-s" (cadr tail)))))
+
+(define (exec-mount-container argv extensions)
+  ;; run-container clones this multi-threaded Guile process.  The clone keeps
+  ;; Guile's bookkeeping for the parent's finalizer and signal-delivery
+  ;; threads, which do not exist in it: Scheme signal handlers never run there
+  ;; and primitive-fork blocks forever joining a missing thread (Guile 3.0.11).
+  ;; Replace the clone at once with a fresh helper (ARGV) in the new mount
+  ;; namespace.  The lifecycle lock descriptor deliberately survives this exec.
+  (catch #t
+    (lambda ()
+      (fcntl %lifecycle-lock-port F_SETFD 0)
+      (apply execle (car argv)
+             (if extensions
+                 (list (string-append "GUILE_EXTENSIONS_PATH=" extensions))
+                 '())
+             argv))
+    (lambda (key . arguments)
+      (false-if-exception
+       (format (current-error-port)
+               "cow-system-init: mount container could not start: ~s ~s~%"
+               key arguments))
+      (primitive-exit 127))))
+
+(define (call-with-mount-container container-arguments backup database-file
                                    installer-pid installer-start)
   ;; Block termination before clone(2), install forwarding handlers in both
   ;; supervisors, then unblock.  No signal can land in the spawn-before-handler
-  ;; window.  The child has only a mount namespace and keeps the host network.
+  ;; window: the blocked mask survives the exec of the container helper, which
+  ;; installs its own handlers before unblocking.  The child has only a mount
+  ;; namespace and keeps the host network.
   (with-blocked-signals %termination-signals
     (write-journal 'spawn-intent backup #f #f #f #f #f #f #f #f)
     (let ((pid (catch #t
-                 (lambda () (run-container "/" '() '(mnt) 1 thunk))
+                 (lambda ()
+                   (let ((argv (append (self-invocation-prefix)
+                                       (cons "--container" container-arguments)))
+                         (extensions (getenv "GUILE_EXTENSIONS_PATH")))
+                     (run-container "/" '() '(mnt) 1
+                                    (lambda ()
+                                      (exec-mount-container argv extensions)))))
                  (lambda (key . arguments)
                    (recover-prior-run! database-file)
                    (apply throw key arguments))))
@@ -623,9 +679,13 @@
             (recover-prior-run! database-file)))
         status))))
 
-(define (run-install target config channels source substitute-urls backup
-                     certificate-file certificate-directory private-root
-                     installer-pid installer-start trusted-flock guix-executable)
+(define* (run-install target config channels source substitute-urls backup
+                      certificate-file certificate-directory private-root
+                      installer-pid installer-start trusted-flock guix-executable
+                      #:key container?)
+  ;; Without CONTAINER?, recover any prior run and start the mount container,
+  ;; which re-executes this helper with "--container"; that fresh process runs
+  ;; MOUNT-CONTAINER-BODY in the new mount namespace.
   (define database-file "/var/guix/db/db.sqlite")
   (define backing-directory "/tmp/securityops-guix-inst")
   (define command
@@ -633,11 +693,10 @@
           "time-machine" "-C" channels
           (string-append "--substitute-urls=" substitute-urls)
           "--fallback" "--"
-          "system" "init" "-L" source
-          (string-append "--substitute-urls=" substitute-urls)
-          "--fallback" config target))
-  (recover-prior-run! database-file)
-  (call-with-mount-container
+          "repl" "-q" "-L" source "--"
+          (string-append source "/securityops/installer/system-init.scm")
+          source substitute-urls config target))
+  (define mount-container-body
    (lambda ()
      (define command-ok? #f)
      (define cleanup-ok? #t)
@@ -652,6 +711,7 @@
      (define command-worker-pid #f)
      (define command-worker-start #f)
      (define database-digest #f)
+     (define checkout-cache #f)
      (define container-pid (getpid))
      (define container-start (process-start-time (getpid)))
 
@@ -791,7 +851,14 @@
                                       %termination-signals)
                                      (unblock-signals %termination-signals)
                                      (apply execl (car command) command))
-                                   (lambda _ (primitive-exit 127)))
+                                   (lambda (key . arguments)
+                                     ;; Never exit silently: the installer
+                                     ;; log is the only diagnostic a user has.
+                                     (false-if-exception
+                                      (format (current-error-port)
+                                              "cow-system-init: Guix worker could not start: ~s ~s~%"
+                                              key arguments))
+                                     (primitive-exit 127)))
                                  (begin
                                    (close-port gate-read)
                                    (set! worker-pgid worker)
@@ -915,6 +982,11 @@
            (close-port status-port)
            (unless raw-status
              (error "Guix command supervisor returned no valid worker status"))
+           (unless (zero? raw-status)
+             (format (current-error-port)
+                     "cow-system-init: Guix worker failed (exit ~a, signal ~a)~%"
+                     (or (status:exit-val raw-status) "-")
+                     (or (status:term-sig raw-status) "-")))
            (terminate-command!)
            (terminate-command-worker!)
            (zero? raw-status))))
@@ -976,6 +1048,26 @@
                (record 'store-mount-intent)
                (mount-cow-store target backing-directory)
                (record 'store-mounted))
+             ;; mount-cow-store creates TARGET/tmp with mkdir-p and bind-mounts
+             ;; it on /tmp, so under the installer's umask 077 it is root-only.
+             ;; Builtin builders such as builtin:git-download run outside the
+             ;; build chroot in /tmp/guix-build-*, and git-fetch returns to that
+             ;; directory by name as the build user; a root-only /tmp makes it
+             ;; fail with "chdir: Permission denied".  Restore the usual mode.
+             (let ((tmp (stat "/tmp"))
+                   (target-tmp (lstat (string-append target "/tmp"))))
+               (unless (and (eq? 'directory (stat:type target-tmp))
+                            (= (stat:dev tmp) (stat:dev target-tmp))
+                            (= (stat:ino tmp) (stat:ino target-tmp)))
+                 (error "/tmp is not the target's bind-mounted /tmp"))
+               (chmod "/tmp" #o1777))
+             ;; The pinned channel checkouts exceed the live image's RAM-backed
+             ;; root ("cannot extend packfile").  /tmp is now the target disk's
+             ;; world-writable /tmp, so use a fresh root-only directory there.
+             (set! checkout-cache
+                   (mkdtemp "/tmp/securityops-guix-cache.XXXXXX"))
+             (chmod checkout-cache #o700)
+             (setenv "XDG_CACHE_HOME" checkout-cache)
              (with-blocked-signals %termination-signals
                (set! container-daemon-start-intended? #t)
                (record 'container-daemon-start-intent)
@@ -1026,6 +1118,10 @@
              (when (and (command-boundary-clean?) store-mount-intended?
                         (not container-daemon-start-intended?)
                         (not original-daemon-stop-intended?))
+               ;; Disk hygiene only: the installed system also empties /tmp
+               ;; at boot, so a failed removal does not fail the install.
+               (when checkout-cache
+                 (false-if-exception (delete-file-recursively checkout-cache)))
                (when (cleanup-step
                       'unmount-store
                       (lambda ()
@@ -1053,8 +1149,16 @@
                               (not backup-copy-intended?) (not backup-ready?)
                               (not store-mount-intended?))
                          0
-                         1)))
-   backup database-file installer-pid installer-start))
+                         1))))
+  (if container?
+      (mount-container-body)
+      (begin
+        (recover-prior-run! database-file)
+        (call-with-mount-container
+         (list target config channels source substitute-urls backup
+               certificate-file certificate-directory private-root
+               installer-pid installer-start trusted-flock guix-executable)
+         backup database-file installer-pid installer-start))))
 
 (define (main arguments)
   (let ((arguments (cdr arguments)))
@@ -1068,6 +1172,14 @@
        (verify-lifecycle-supervisor! trusted-flock)
        (recover-prior-run! "/var/guix/db/db.sqlite")
        (primitive-exit 0))
+      (("--container" . container-arguments)
+       ;; Fresh process executed by EXEC-MOUNT-CONTAINER inside the new mount
+       ;; namespace.  The parent helper still holds the lifecycle lock; claim
+       ;; the inherited descriptor and match run-container's purified
+       ;; environment before any command can inherit it.
+       (unsetenv "GUILE_EXTENSIONS_PATH")
+       (validate-arguments container-arguments #:lock-owner (getppid))
+       (apply run-install (append container-arguments '(#:container? #t))))
       (_
        (validate-arguments arguments)
        (let ((status (apply run-install arguments)))
