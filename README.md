@@ -49,6 +49,14 @@ Get the direct download, torrent, magnet and SHA-256 for the published image
 [guix.securityops.co](https://guix.securityops.co/#download). Check the SHA-256
 before booting and use the ISO as a virtual CD-ROM in QEMU.
 
+## Screenshots
+
+![Desktop with GNU Guix Installer](docs/screenshots/guix-installer-desktop.jpg)
+
+![Mullvad VPN sign-in window and the Zupt Web key-generation screen](docs/screenshots/mullvad-zupt-web.jpg)
+
+These images illustrate the testing environment. They do not establish that disk installation or the separate Guix Center application is ready for production. The r14 preview was tested only in QEMU live mode.
+
 ## What's included
 
 | Area | Highlights |
