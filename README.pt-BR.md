@@ -49,13 +49,34 @@ Confira o download direto, torrent, magnet e SHA-256 da imagem publicada
 [guix.securityops.co](https://guix.securityops.co/#download). Verifique o SHA-256
 antes de iniciar e use a ISO como CD-ROM virtual no QEMU.
 
+## Avanços do desenvolvimento — 14 de dezembro de 2026
+
+O próximo candidato tem como alvo o Linux 7.3.8. A compilação do kernel atingiu
+seu limite de tempo, e a nova ISO aguarda conclusão e validação.
+
+- A configuração candidata seleciona Torando 2.0.2, Torando GUI 1.4.2,
+  MatLivre 0.1.9 e o ambiente MatLibre para Emacs 0.1.0, e remove o Google Chrome.
+- Os ajustes de inicialização do Steam e Heroic preparam seus ambientes de
+  contêiner antes da abertura. Os ajustes de carregamento dos desktops e o
+  wallpaper da SecurityOps no KDE estão preparados para validação na nova imagem.
+- As versões publicadas dos pacotes SecurityOps, incluindo Zupt, Zupt GUI,
+  Evelin, Mirim e Esquema, estão em revisão para inclusão.
+- A instalação completa, o ciclo Linux → Windows → Linux, a abertura dos
+  aplicativos na nova sessão live e a validação em hardware físico seguem pendentes.
+
+O download publicado acima continua sendo a prévia experimental r14. Capturas
+com a instalação concluída e o dual boot acompanharão as respectivas validações.
+
 ## Capturas de tela
 
 ![Área de trabalho com o instalador do GNU Guix](docs/screenshots/guix-installer-desktop.jpg)
 
 ![Tela de login da Mullvad VPN e página de geração de chaves do Zupt Web](docs/screenshots/mullvad-zupt-web.jpg)
 
-As imagens ilustram o ambiente de testes. Elas não comprovam a instalação em disco nem a homologação do Guix Center, que é um aplicativo separado. A prévia r14 só foi testada em modo live no QEMU.
+As capturas mostram o desktop live com o instalador aberto na configuração
+e a Mullvad VPN na tela de entrada da conta, ao lado do Zupt Web. A prévia r14
+foi testada em modo live no QEMU. A instalação concluída, o dual boot com Windows
+e a homologação do Guix Center seguem pendentes de validação.
 
 ## O que está incluído
 

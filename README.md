@@ -49,13 +49,34 @@ Get the direct download, torrent, magnet and SHA-256 for the published image
 [guix.securityops.co](https://guix.securityops.co/#download). Check the SHA-256
 before booting and use the ISO as a virtual CD-ROM in QEMU.
 
+## Development progress — 14 December 2026
+
+The next candidate targets Linux 7.3.8. Kernel compilation reached its time
+limit, and the replacement ISO still awaits completion and validation.
+
+- The candidate configuration selects Torando 2.0.2, Torando GUI 1.4.2,
+  MatLivre 0.1.9 and the MatLibre Emacs workspace 0.1.0, and removes Google Chrome.
+- Steam and Heroic startup changes prepare their container environments ahead
+  of launch. Desktop startup changes and the SecurityOps wallpaper for KDE
+  are prepared for validation in the new image.
+- Published versions of SecurityOps packages, including Zupt, Zupt GUI, Evelin,
+  Mirim and Esquema, are being reviewed for inclusion.
+- Complete installation, the Linux → Windows → Linux boot sequence, application
+  startup in the new live image, and physical hardware validation remain pending.
+
+The published download above remains the r14 experimental preview. Installation
+completion and dual-boot screenshots will accompany the corresponding validation.
+
 ## Screenshots
 
 ![Desktop with GNU Guix Installer](docs/screenshots/guix-installer-desktop.jpg)
 
 ![Mullvad VPN sign-in window and the Zupt Web key-generation screen](docs/screenshots/mullvad-zupt-web.jpg)
 
-These images illustrate the testing environment. They do not establish that disk installation or the separate Guix Center application is ready for production. The r14 preview was tested only in QEMU live mode.
+These captures show the live desktop with the installer open at its configuration
+screen, and Mullvad VPN at its account sign-in screen alongside Zupt Web. The
+r14 preview was tested in QEMU live mode. Completed disk installation, Windows
+dual boot and Guix Center production readiness remain pending validation.
 
 ## What's included
 
