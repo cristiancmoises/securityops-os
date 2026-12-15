@@ -49,10 +49,19 @@ Get the direct download, torrent, magnet and SHA-256 for the published image
 [guix.securityops.co](https://guix.securityops.co/#download). Check the SHA-256
 before booting and use the ISO as a virtual CD-ROM in QEMU.
 
-## Development progress — 14 December 2026
+## Development progress — 15 December 2026
 
-The next candidate targets Linux 7.3.8. Kernel compilation reached its time
-limit, and the replacement ISO still awaits completion and validation.
+### Kernel 7.3.8 candidate (not publicly downloadable)
+
+A separate v1.14.1 r14 live image has been built with the Security Ops
+7.3.8 kernel, ZAP 2.17.1, MatLivre 0.1.9 and Mullvad VPN 2026.5
+(desktop, CLI and daemon). The image hash has been verified. The project
+reports working Mullvad connectivity; this check confirmed the installed
+components, not a new VPN connection or a complete installation test.
+
+The direct download, torrent and magnet above are for the earlier 7.3.5
+preview. The 7.3.8 build is not available on those links; redistribution
+review and installation, dual-boot and hardware validation are pending.
 
 - The candidate configuration selects Torando 2.0.2, Torando GUI 1.4.2,
   MatLivre 0.1.9 and the MatLibre Emacs workspace 0.1.0, and removes Google Chrome.
@@ -64,8 +73,6 @@ limit, and the replacement ISO still awaits completion and validation.
 - Complete installation, the Linux → Windows → Linux boot sequence, application
   startup in the new live image, and physical hardware validation remain pending.
 
-The published download above remains the r14 experimental preview. Installation
-completion and dual-boot screenshots will accompany the corresponding validation.
 
 ## Screenshots
 
